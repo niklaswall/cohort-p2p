@@ -1,0 +1,17 @@
+[package]
+name = "cohort-cli"
+version = "0.1.0"
+license.workspace = true
+edition = "2021"
+description = "Headless cohort client for servers and network tests"
+
+[[bin]]
+name = "cohort"
+path = "src/main.rs"
+
+[dependencies]
+cohort-proto.workspace = true
+cohort-store.workspace = true
+cohort-net.workspace = true
+tokio.workspace = true
+hex = "0.4"

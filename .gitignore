@@ -1,0 +1,4 @@
+target/
+*.swp
+.claude/settings.local.json
+/THIRD-PARTY-LICENSES.txt

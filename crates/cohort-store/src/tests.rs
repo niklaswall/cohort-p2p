@@ -1,0 +1,362 @@
+//! End-to-end engine tests: two devices exchanging entries and blobs the way
+//! milestone 2's network sync will.
+
+use crate::engine::Engine;
+use crate::files::{prepare_import, run_export};
+use cohort_proto::types::{Role, RoomParams};
+use std::path::Path;
+use std::sync::atomic::AtomicBool;
+
+fn engine(dir: &Path) -> Engine {
+    Engine::new(dir.to_path_buf()).with_test_kdf().with_room_params(RoomParams {
+        cdc_min: 64,
+        cdc_avg: 256,
+        cdc_max: 1024,
+        ..RoomParams::default()
+    })
+}
+
+fn import(e: &mut Engine, room: &str, parent: &str, paths: &[std::path::PathBuf]) {
+    let target = e.import_target(room, parent).unwrap();
+    let prepared = prepare_import(&target, paths, &mut |_| {}, &AtomicBool::new(false)).unwrap();
+    e.commit_import(room, parent, prepared).unwrap();
+}
+
+fn export(e: &Engine, room: &str, node: &str, dest: &Path) -> Vec<std::path::PathBuf> {
+    let plan = e.export_plan(room, &[node.to_string()]).unwrap();
+    run_export(&plan, dest, &mut |_| {}, &AtomicBool::new(false)).unwrap()
+}
+
+fn find<'a>(rows: &'a [crate::engine::FileRow], name: &str) -> &'a crate::engine::FileRow {
+    rows.iter().find(|r| r.name == name).unwrap_or_else(|| panic!("{name} not found"))
+}
+
+#[test]
+fn single_device_lifecycle() {
+    let tmp = tempfile::tempdir().unwrap();
+    let src = tmp.path().join("src");
+    std::fs::create_dir_all(src.join("photos/2026")).unwrap();
+    let big: Vec<u8> = (0..200_000u32).map(|i| (i.wrapping_mul(2654435761) >> 13) as u8).collect();
+    std::fs::write(src.join("big.bin"), &big).unwrap();
+    std::fs::write(src.join("photos/2026/a.txt"), b"hello").unwrap();
+    std::fs::write(src.join("photos/empty.txt"), b"").unwrap();
+
+    let data = tmp.path().join("data");
+    let mut e = engine(&data);
+    assert!(!e.keystore_exists());
+    e.create_keystore("correct horse battery").unwrap();
+    let (room, words) = e.create_room("Project X", Some("Alice"), true).unwrap();
+    assert_eq!(words.unwrap().split(' ').count(), 24);
+    assert_eq!(e.rooms()[0].name, "Project X");
+    assert_eq!(e.rooms()[0].role.as_deref(), Some("owner"));
+
+    let docs = e.mkdir(&room, "root", "Docs").unwrap();
+    assert!(e.mkdir(&room, "root", "Docs").is_err(), "duplicate names are refused");
+    import(&mut e, &room, &docs, &[src.join("big.bin"), src.join("photos")]);
+
+    let rows = e.list(&room, &docs).unwrap();
+    assert_eq!(rows.len(), 2);
+    let bigrow = find(&rows, "big.bin");
+    assert_eq!(bigrow.size, Some(200_000));
+    assert!(bigrow.local);
+    let tree = e.dir_tree(&room).unwrap();
+    assert_eq!(tree.children[0].name, "Docs");
+    assert_eq!(tree.children[0].children[0].name, "photos");
+
+    // Search across rooms (case-insensitive).
+    let hits = e.search("A.TXT", 10);
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0].path, "/Docs/photos/2026/a.txt");
+
+    // Explicit decrypt reproduces the original bytes (big file uses an index blob).
+    let out = tmp.path().join("out");
+    let written = export(&e, &room, &bigrow.id, &out);
+    assert_eq!(std::fs::read(&written[0]).unwrap(), big);
+    // Exporting again does not overwrite.
+    let written2 = export(&e, &room, &bigrow.id, &out);
+    assert_eq!(written2[0].file_name().unwrap(), "big (1).bin");
+    // Folder export.
+    let photos = find(&rows, "photos").id.clone();
+    let w = export(&e, &room, &photos, &out);
+    assert_eq!(std::fs::read(w[0].join("2026/a.txt")).unwrap(), b"hello");
+    assert!(w[0].join("empty.txt").exists());
+
+    // New version of an existing file: same node, new content.
+    std::fs::write(src.join("big.bin"), b"replaced").unwrap();
+    import(&mut e, &room, &docs, &[src.join("big.bin")]);
+    let rows = e.list(&room, &docs).unwrap();
+    assert_eq!(rows.len(), 2);
+    let bigrow = find(&rows, "big.bin");
+    assert_eq!(bigrow.size, Some(8));
+    let w = export(&e, &room, &bigrow.id, &out);
+    assert_eq!(std::fs::read(&w[0]).unwrap(), b"replaced");
+
+    // Rename, delete.
+    e.rename(&room, &bigrow.id, "renamed.bin").unwrap();
+    assert!(e.list(&room, &docs).unwrap().iter().any(|r| r.name == "renamed.bin"));
+    e.delete(&room, &[photos.clone()]).unwrap();
+    assert!(e.search("a.txt", 10).is_empty());
+    let st = e.status(&room).unwrap();
+    assert_eq!(st.local_percent, 100.0);
+
+    // Everything on disk stays encrypted: no plaintext of the small file anywhere.
+    for entry in walk(&data) {
+        let bytes = std::fs::read(&entry).unwrap();
+        assert!(!contains(&bytes, b"Project X"), "room name leaked in {}", entry.display());
+        assert!(!contains(&bytes, b"renamed.bin"), "file name leaked in {}", entry.display());
+    }
+
+    // Lock and unlock: state is rebuilt from disk.
+    e.lock();
+    assert!(e.unlock("wrong passphrase").is_err());
+    e.unlock("correct horse battery").unwrap();
+    let rows = e.list(&room, &docs).unwrap();
+    let r = find(&rows, "renamed.bin");
+    let w = export(&e, &room, &r.id, &out);
+    assert_eq!(std::fs::read(&w[0]).unwrap(), b"replaced");
+}
+
+#[test]
+fn invite_join_keyshare_and_blob_sync() {
+    let tmp = tempfile::tempdir().unwrap();
+    let src = tmp.path().join("f.txt");
+    std::fs::write(&src, b"shared secret content").unwrap();
+
+    let mut alice = engine(&tmp.path().join("a"));
+    alice.create_keystore("alice passphrase").unwrap();
+    let (room, _) = alice.create_room("Shared", None, false).unwrap();
+    import(&mut alice, &room, "root", &[src.clone()]);
+    let inv = alice.create_invite(&room, Role::Writer, Some("for Bob"), None, Vec::new()).unwrap();
+    assert_eq!(inv.words.split(' ').count(), 12);
+
+    let mut bob = engine(&tmp.path().join("b"));
+    bob.create_keystore("bob passphrase!").unwrap();
+    let info = bob.inspect_invite(&inv.bytes, &inv.words).unwrap();
+    assert_eq!(info.room_name.as_deref(), Some("Shared"));
+    assert_eq!(info.role, "writer");
+    assert!(bob.inspect_invite(&inv.bytes, "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about").is_err());
+    bob.accept_invite(&inv.bytes, &inv.words, Some("Bob")).unwrap();
+    assert!(bob.rooms()[0].pending);
+    assert!(bob.accept_invite(&inv.bytes, &inv.words, None).is_err());
+
+    // "Network": Bob presents his Join; Alice commits it and delivers keys.
+    let join = bob.pending_join_entry(&room).unwrap();
+    let before = alice.export_entries(&room).unwrap().len();
+    assert_eq!(alice.ingest_entries(&room, &[join]).unwrap(), 1);
+    assert_eq!(alice.export_entries(&room).unwrap().len(), before + 2, "Join plus Alice's KeyShare");
+    // Bob syncs the chain.
+    let entries = alice.export_entries(&room).unwrap();
+    bob.ingest_entries(&room, &entries).unwrap();
+    let br = &bob.rooms()[0];
+    assert!(!br.pending);
+    assert_eq!(br.role.as_deref(), Some("writer"));
+    assert_eq!(br.name, "Shared");
+    let rows = bob.list(&room, "root").unwrap();
+    let f = find(&rows, "f.txt");
+    assert!(!f.local, "metadata synced, content not yet");
+    let st = bob.status(&room).unwrap();
+    assert_eq!((st.files_local, st.files_total), (0, 1));
+    assert_eq!(st.local_percent, 0.0);
+
+    // Blob sync, then Bob can decrypt.
+    let plan = alice.export_plan(&room, &[f.id.clone()]).unwrap();
+    let cohort_proto::tree::Manifest::Inline(chunks) = &plan.items[0].manifest else { panic!() };
+    for c in chunks {
+        let p = crate::room::Room::blob_path(&plan.blob_dir, &c.blob_id);
+        bob.put_blob(&room, &c.blob_id, &std::fs::read(p).unwrap()).unwrap();
+    }
+    assert!(bob.put_blob(&room, &[0; 32], b"junk").is_err(), "hash-checked");
+    assert_eq!(bob.status(&room).unwrap().local_percent, 100.0);
+    let w = export(&bob, &room, &f.id, &tmp.path().join("bob-out"));
+    assert_eq!(std::fs::read(&w[0]).unwrap(), b"shared secret content");
+
+    // Bob published his display name once he had the content key (§6.9).
+    let me = bob.members(&room).unwrap().into_iter().find(|m| m.is_me).unwrap();
+    assert_eq!(me.display_name.as_deref(), Some("Bob"));
+
+    // Bob writes; Alice receives it (and learns Bob's name).
+    bob.mkdir(&room, "root", "From Bob").unwrap();
+    let bob_entries = bob.export_entries(&room).unwrap();
+    alice.ingest_entries(&room, &bob_entries).unwrap();
+    assert!(alice.list(&room, "root").unwrap().iter().any(|r| r.name == "From Bob" && r.is_dir));
+    let names: Vec<_> = alice.members(&room).unwrap().into_iter().filter_map(|m| m.display_name).collect();
+    assert!(names.contains(&"Bob".to_string()));
+    alice.set_display_name(&room, "Alice").unwrap();
+    let me = alice.members(&room).unwrap().into_iter().find(|m| m.is_me).unwrap();
+    assert_eq!(me.display_name.as_deref(), Some("Alice"));
+
+    // A second use of the same invite is rejected and does not give access.
+    let mut eve = engine(&tmp.path().join("e"));
+    eve.create_keystore("eve passphrase").unwrap();
+    eve.accept_invite(&inv.bytes, &inv.words, None).unwrap();
+    let ej = eve.pending_join_entry(&room).unwrap();
+    alice.ingest_entries(&room, &[ej]).unwrap();
+    let members = alice.rooms()[0].members;
+    assert_eq!(members, 2);
+}
+
+fn walk(p: &Path) -> Vec<std::path::PathBuf> {
+    let mut out = Vec::new();
+    for e in std::fs::read_dir(p).unwrap() {
+        let path = e.unwrap().path();
+        if path.is_dir() {
+            out.extend(walk(&path));
+        } else {
+            out.push(path);
+        }
+    }
+    out
+}
+
+fn contains(hay: &[u8], needle: &[u8]) -> bool {
+    hay.windows(needle.len()).any(|w| w == needle)
+}
+
+#[test]
+fn net_settings_persist_encrypted() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut e = Engine::new(tmp.path().to_path_buf()).with_test_kdf();
+    e.create_keystore("settings passphrase").unwrap();
+    assert_eq!(e.net_settings().unwrap(), crate::keystore::NetSettings::default());
+    let s = crate::keystore::NetSettings {
+        relays: vec!["/dns4/relay.example/udp/4001/quic-v1/p2p/12D3KooWExampleExampleExample".into()],
+        public: true,
+        host: Some("files.example".into()),
+    };
+    e.set_net_settings(s.clone()).unwrap();
+    let (room, _) = e.create_room("Ports", None, false).unwrap();
+    assert_eq!(e.room_ports(&room).unwrap(), crate::keystore::RoomPorts::default());
+    let ports = crate::keystore::RoomPorts { port: Some(40123), https_port: Some(443) };
+    e.set_room_ports(&room, ports).unwrap();
+    e.lock();
+    assert!(e.net_settings().is_err(), "locked");
+    e.unlock("settings passphrase").unwrap();
+    assert_eq!(e.net_settings().unwrap(), s);
+    assert_eq!(e.room_ports(&room).unwrap(), ports);
+    // Nothing readable on disk.
+    for f in walk(tmp.path()) {
+        let raw = std::fs::read(&f).unwrap();
+        assert!(!raw.windows(13).any(|w| w == b"relay.example" || w == b"files.example"), "{f:?} leaks settings");
+    }
+}
+
+#[test]
+fn delete_room_removes_keys_and_data_of_that_room_only() {
+    let tmp = tempfile::tempdir().unwrap();
+    let src = tmp.path().join("f.txt");
+    std::fs::write(&src, b"some content").unwrap();
+    let data = tmp.path().join("data");
+    let mut e = engine(&data);
+    e.create_keystore("delete passphrase").unwrap();
+    let (gone, _) = e.create_room("Gone", None, false).unwrap();
+    let (kept, _) = e.create_room("Kept", None, false).unwrap();
+    for r in [&gone, &kept] {
+        import(&mut e, r, "root", &[src.clone()]);
+    }
+    let dir = |r: &str| data.join("rooms").join(r);
+    assert!(dir(&gone).exists() && dir(&kept).exists());
+
+    e.delete_room(&gone).unwrap();
+    assert!(!dir(&gone).exists());
+    assert!(e.list(&gone, "root").is_err() && e.net_identity(&gone).is_err());
+    assert!(e.delete_room(&gone).is_err(), "already deleted");
+    assert!(e.delete_room("../kept").is_err(), "not a room id");
+
+    // Still so after a restart, and the other room is intact.
+    e.lock();
+    assert!(e.delete_room(&kept).is_err(), "locked");
+    e.unlock("delete passphrase").unwrap();
+    assert_eq!(e.rooms().iter().map(|r| r.id.clone()).collect::<Vec<_>>(), [kept.clone()]);
+    let id = e.list(&kept, "root").unwrap()[0].id.clone();
+    let out = export(&e, &kept, &id, &tmp.path().join("out"));
+    assert_eq!(std::fs::read(&out[0]).unwrap(), b"some content");
+
+    // A pending room can be deleted too, and joined again with the invite.
+    let inv = e.create_invite(&kept, Role::Reader, None, None, vec![]).unwrap();
+    let mut b = engine(&tmp.path().join("b"));
+    b.create_keystore("other passphrase").unwrap();
+    b.accept_invite(&inv.bytes, &inv.words, None).unwrap();
+    b.delete_room(&kept).unwrap();
+    assert!(b.rooms().is_empty());
+    b.accept_invite(&inv.bytes, &inv.words, None).unwrap();
+}
+
+/// If the keystore cannot be written, nothing is deleted.
+#[cfg(unix)]
+#[test]
+fn delete_room_keeps_everything_if_the_keystore_cannot_be_saved() {
+    use std::os::unix::fs::PermissionsExt;
+    let tmp = tempfile::tempdir().unwrap();
+    let mut e = engine(tmp.path());
+    e.create_keystore("delete passphrase").unwrap();
+    let (room, _) = e.create_room("Room", None, false).unwrap();
+    let mode = |m| std::fs::set_permissions(tmp.path(), std::fs::Permissions::from_mode(m)).unwrap();
+    mode(0o500);
+    let writable = std::fs::write(tmp.path().join("probe"), b"").is_ok(); // root ignores modes
+    let r = e.delete_room(&room);
+    mode(0o700);
+    if !writable {
+        assert!(r.is_err());
+        assert!(e.list(&room, "root").is_ok());
+        assert!(tmp.path().join("rooms").join(&room).exists());
+    }
+}
+
+#[test]
+fn exported_names_are_safe_on_windows() {
+    use crate::files::{local_name, UsedNames};
+    for (name, want) in [
+        ("report.txt", "report.txt"),
+        ("..\\..\\evil.exe", ".._.._evil.exe"),
+        ("C:\\Windows\\x", "C__Windows_x"),
+        ("C:x", "C_x"),
+        ("a.txt:stream", "a.txt_stream"),
+        ("\\\\host\\share", "__host_share"),
+        ("dots...", "dots.._"),
+        ("space ", "space_"),
+        ("nul", "_nul"),
+        ("Con.txt", "_Con.txt"),
+        ("COM1 .log", "_COM1 .log"),
+        ("lpt\u{b9}", "_lpt\u{b9}"),
+        ("console.txt", "console.txt"),
+        ("tab\there", "tab_here"),
+        ("Åäö 日本.pdf", "Åäö 日本.pdf"),
+    ] {
+        assert_eq!(local_name(name, true), want, "{name:?}");
+        assert_eq!(local_name(name, false), name);
+    }
+    let mut w = UsedNames::new(true);
+    assert_eq!([w.pick("a.txt"), w.pick("A.txt"), w.pick("a:b"), w.pick("a_b")], ["a.txt", "A (1).txt", "a_b", "a_b (1)"]);
+    let mut u = UsedNames::new(false);
+    assert_eq!([u.pick("a.txt"), u.pick("A.txt")], ["a.txt", "A.txt"]);
+}
+
+/// A hostile name in a room, exported for real on whichever system runs this.
+#[test]
+fn export_stays_inside_the_destination() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut e = engine(&tmp.path().join("data"));
+    e.create_keystore("export passphrase").unwrap();
+    let (room, _) = e.create_room("Room", None, false).unwrap();
+    let dir = e.mkdir(&room, "root", "folder").unwrap();
+    let sub = e.mkdir(&room, "root", "sub").unwrap();
+    let src = tmp.path().join("f.txt");
+    std::fs::write(&src, b"x").unwrap();
+    import(&mut e, &room, &dir, &[src.clone()]);
+    import(&mut e, &room, &sub, &[src]);
+    let id = |e: &Engine, d: &str| e.list(&room, d).unwrap()[0].id.clone();
+    // Two files with the same name from different folders: both are written.
+    let plan = e.export_plan(&room, &[id(&e, &dir), id(&e, &sub)]).unwrap();
+    let out = tmp.path().join("same");
+    run_export(&plan, &out, &mut |_| {}, &AtomicBool::new(false)).unwrap();
+    assert_eq!(std::fs::read_dir(&out).unwrap().count(), 2);
+
+    let f = id(&e, &dir);
+    e.rename(&room, &f, "..\\..\\escaped.txt").unwrap();
+    let out = tmp.path().join("a").join("b");
+    export(&e, &room, &dir, &out);
+    export(&e, &room, &f, &out);
+    let escaped: Vec<_> = walk(tmp.path()).into_iter().filter(|p| p.to_string_lossy().contains("escaped")).collect();
+    assert_eq!(escaped.len(), 2);
+    assert!(escaped.iter().all(|p| p.starts_with(&out) && !p.components().any(|c| c.as_os_str() == "..")), "{escaped:?}");
+}

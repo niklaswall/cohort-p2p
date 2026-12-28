@@ -1,0 +1,23 @@
+[package]
+name = "cohort-net"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Cohort networking: vanilla libp2p carrying the cohort secure channel (spec §10)"
+
+[dependencies]
+cohort-proto.workspace = true
+cohort-store.workspace = true
+libp2p.workspace = true
+libp2p-stream.workspace = true
+tokio.workspace = true
+futures.workspace = true
+futures-rustls.workspace = true
+rcgen.workspace = true
+bao-tree.workspace = true
+blake3.workspace = true
+hex.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

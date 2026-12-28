@@ -1,0 +1,106 @@
+// Typed wrappers around the Tauri commands in src-tauri/src/main.rs.
+import { invoke } from "@tauri-apps/api/core";
+
+export interface AppInfo { keystoreExists: boolean; unlocked: boolean; dataDir: string; downloadDir: string }
+export interface RoomSummary { id: string; name: string; role: string | null; pending: boolean; members: number }
+export interface DirNode { id: string; name: string; children: DirNode[] }
+export interface FileRow {
+  id: string; name: string; is_dir: boolean; size: number | null;
+  created: number; updated: number; conflicts: number; local: boolean;
+}
+export interface SearchHit {
+  room_id: string; room_name: string; id: string; parent_id: string; name: string; path: string;
+  is_dir: boolean; size: number | null; created: number; updated: number;
+}
+export interface RoomStatus {
+  room_id: string; files_total: number; files_local: number; required_blobs: number; local_blobs: number; required_bytes: number; local_bytes: number;
+  local_percent: number; entries: number; pending_entries: number; undecryptable_entries: number; network: string;
+}
+export interface OpInfo {
+  id: number; kind: string; label: string; roomId: string; doneBytes: number; totalBytes: number;
+  current: string; state: "running" | "done" | "failed" | "cancelled"; message: string | null; started: number;
+}
+export interface InviteInfo { room_id: string; room_name: string | null; role: string; expires_at: number; already_member: boolean }
+
+export interface MemberRow {
+  id: string; display_name: string | null; device_name: string | null; role: string;
+  status: "active" | "removed" | "left"; is_me: boolean; recovery: boolean;
+}
+
+export interface NetInfo {
+  roomId: string; peers: number; sessions: number; syncing: boolean; fetchingBlobs: number;
+  listenAddrs: string[]; lastError: string | null; listenErrors: string[];
+  peerId: string; nat: string; externalAddrs: string[]; relays: string[];
+  relayedConnections: number; holePunches: number;
+}
+
+export interface NetSettings { relays: string[]; public: boolean; host: string | null; }
+/** `port: null` uses `autoPort`; `httpsPort: null` turns HTTPS off. */
+export interface RoomPorts { port: number | null; httpsPort: number | null; autoPort: number; }
+
+export const ROOT = "00000000000000000000000000000000";
+
+export const api = {
+  appInfo: () => invoke<AppInfo>("app_info"),
+  createKeystore: (passphrase: string) => invoke<void>("create_keystore", { passphrase }),
+  unlock: (passphrase: string) => invoke<void>("unlock", { passphrase }),
+  lock: () => invoke<void>("lock"),
+  listRooms: () => invoke<RoomSummary[]>("list_rooms"),
+  createRoom: (name: string, displayName: string | null, withRecovery: boolean) =>
+    invoke<{ roomId: string; recoveryWords: string | null }>("create_room", { name, displayName, withRecovery }),
+  dirTree: (room: string) => invoke<DirNode>("dir_tree", { room }),
+  listDir: (room: string, dir: string) => invoke<FileRow[]>("list_dir", { room, dir }),
+  search: (query: string) => invoke<SearchHit[]>("search", { query }),
+  roomStatus: (room: string) => invoke<RoomStatus>("room_status", { room }),
+  mkdir: (room: string, parent: string, name: string) => invoke<string>("mkdir", { room, parent, name }),
+  rename: (room: string, node: string, name: string) => invoke<void>("rename", { room, node, name }),
+  moveNode: (room: string, node: string, parent: string) => invoke<void>("move_node", { room, node, parent }),
+  deleteNodes: (room: string, nodes: string[]) => invoke<void>("delete_nodes", { room, nodes }),
+  importPaths: (room: string, parent: string, paths: string[]) => invoke<number>("import_paths", { room, parent, paths }),
+  exportNodes: (room: string, nodes: string[], dest: string | null) => invoke<number>("export_nodes", { room, nodes, dest }),
+  listOps: () => invoke<OpInfo[]>("list_ops"),
+  cancelOp: (id: number) => invoke<void>("cancel_op", { id }),
+  createInvite: (room: string, role: string, label: string | null, ttlDays: number | null, savePath: string) =>
+    invoke<{ words: string; expiresAt: number; path: string }>("create_invite", { room, role, label, ttlDays, savePath }),
+  inspectInvite: (path: string, words: string) => invoke<InviteInfo>("inspect_invite", { path, words }),
+  acceptInvite: (path: string, words: string, displayName: string | null) =>
+    invoke<string>("accept_invite", { path, words, displayName }),
+  forgetPending: (room: string) => invoke<void>("forget_pending", { room }),
+  deleteRoom: (room: string) => invoke<void>("delete_room", { room }),
+  netStatus: () => invoke<NetInfo[]>("net_status"),
+  dial: (room: string, addr: string) => invoke<void>("dial", { room, addr }),
+  getNetSettings: () => invoke<NetSettings>("get_net_settings"),
+  setNetSettings: (settings: NetSettings) => invoke<void>("set_net_settings", { settings }),
+  getRoomPorts: (room: string) => invoke<RoomPorts>("get_room_ports", { room }),
+  setRoomPorts: (room: string, ports: RoomPorts) => invoke<void>("set_room_ports", { room, ports }),
+  listMembers: (room: string) => invoke<MemberRow[]>("list_members", { room }),
+  setDisplayName: (room: string, name: string) => invoke<void>("set_display_name", { room, name }),
+};
+
+// ------------------------------------------------------------ formatting
+
+/** Locale-aware, numeric-aware name ordering ("file 2" < "file 10", "é" next to "e"). */
+export const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" });
+
+export function byName<T extends { name: string }>(a: T, b: T): number {
+  return collator.compare(a.name, b.name);
+}
+
+const dateFmt = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
+export function fmtDate(ms: number): string {
+  return ms ? dateFmt.format(new Date(ms)) : "";
+}
+
+const units = ["B", "KB", "MB", "GB", "TB"];
+const numFmt = new Intl.NumberFormat(undefined, { maximumFractionDigits: 1 });
+export function fmtSize(n: number | null | undefined): string {
+  if (n === null || n === undefined) return "";
+  let i = 0;
+  let v = n;
+  while (v >= 1000 && i < units.length - 1) { v /= 1000; i++; }
+  return `${i === 0 ? v : numFmt.format(v)} ${units[i]}`;
+}
+
+export function errText(e: unknown): string {
+  return typeof e === "string" ? e : e instanceof Error ? e.message : JSON.stringify(e);
+}

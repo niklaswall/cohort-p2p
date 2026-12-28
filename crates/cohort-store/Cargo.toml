@@ -1,0 +1,19 @@
+[package]
+name = "cohort-store"
+version = "0.1.0"
+license.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "Cohort client engine: encrypted on-disk store, keystore, room operations, search."
+
+[dependencies]
+cohort-proto.workspace = true
+fastcdc.workspace = true
+dirs.workspace = true
+hex.workspace = true
+thiserror.workspace = true
+unicode-normalization.workspace = true
+serde.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
