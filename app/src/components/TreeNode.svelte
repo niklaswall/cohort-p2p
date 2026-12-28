@@ -2,13 +2,14 @@
   import Icon from "./Icon.svelte";
   import Self from "./TreeNode.svelte";
   import { byName, type DirNode } from "../lib/api";
+  import { beginDrag, drag } from "../lib/drag.svelte";
 
-  let { node, room, depth, selected, expanded, onselect, ontoggle, ondropnode, oncontext }: {
+  let { node, room, depth, selected, expanded, onselect, ontoggle, candrag, oncontext }: {
     node: DirNode; room: string; depth: number;
     selected: string | null; expanded: Set<string>;
     onselect: (room: string, dir: string) => void;
     ontoggle: (key: string) => void;
-    ondropnode: (room: string, node: string, target: string) => void;
+    candrag: (room: string) => boolean;
     /** Context menu of the room node; folders below it have none. */
     oncontext?: (e: MouseEvent) => void;
   } = $props();
@@ -16,16 +17,11 @@
   const key = $derived(`${room}/${node.id}`);
   const open = $derived(expanded.has(key));
   const kids = $derived([...node.children].sort(byName));
-  let over = $state(false);
+  const over = $derived(drag.over === key);
 
-  function drop(e: DragEvent) {
-    over = false;
-    const data = e.dataTransfer?.getData("application/x-cohort-node");
-    if (!data) return;
-    e.preventDefault();
-    const { room: r, ids } = JSON.parse(data) as { room: string; ids: string[] };
-    if (r !== room) return;
-    for (const id of ids) if (id !== node.id) ondropnode(room, id, node.id);
+  function pointerdown(e: PointerEvent) {
+    // The room itself cannot be moved.
+    if (depth > 0) beginDrag(e, () => (candrag(room) ? { room, ids: [node.id], label: node.name } : null));
   }
 </script>
 
@@ -37,9 +33,8 @@
   oncontextmenu={oncontext}
   ondblclick={() => ontoggle(key)}
   onkeydown={(e) => e.key === "Enter" && onselect(room, node.id)}
-  ondragover={(e) => { if (e.dataTransfer?.types.includes("application/x-cohort-node")) { e.preventDefault(); over = true; } }}
-  ondragleave={() => (over = false)}
-  ondrop={drop}
+  onpointerdown={pointerdown}
+  data-drop-room={room} data-drop-dir={node.id}
 >
   <button class="twisty" class:hidden={!kids.length} aria-label={open ? "Collapse" : "Expand"}
     onclick={(e) => { e.stopPropagation(); ontoggle(key); }}><Icon name={open ? "chevron-down" : "chevron-right"} size={12} /></button>
@@ -48,7 +43,7 @@
 </div>
 {#if open}
   {#each kids as child (child.id)}
-    <Self node={child} {room} depth={depth + 1} {selected} {expanded} {onselect} {ontoggle} {ondropnode} />
+    <Self node={child} {room} depth={depth + 1} {selected} {expanded} {onselect} {ontoggle} {candrag} />
   {/each}
 {/if}
 

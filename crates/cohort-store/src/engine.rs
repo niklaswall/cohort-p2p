@@ -579,16 +579,38 @@ impl Engine {
         self.commit_ops(room, vec![op], HashMap::new())
     }
 
-    pub fn move_node(&mut self, room: &str, node: &str, new_parent: &str) -> Result<()> {
-        let node = parse_node_id(node)?;
+    /// Move files and folders into another folder of the same room, all in one
+    /// change. Nothing is moved if any of them cannot be. Returns how many moved.
+    pub fn move_nodes(&mut self, room: &str, nodes: &[String], new_parent: &str) -> Result<usize> {
         let parent = parse_node_id(new_parent)?;
         let r = self.room(room)?;
-        let n = r.tree.nodes.get(&node).filter(|_| r.tree.is_visible(&node)).ok_or_else(|| Error::msg("not found"))?;
         if parent != ROOT_NODE && !r.tree.nodes.get(&parent).is_some_and(|p| p.is_dir && r.tree.is_visible(&parent)) {
             return Err(Error::msg("target folder not found"));
         }
-        let op = Op::Move { node, parent, name: n.name.clone() };
-        self.commit_ops(room, vec![op], HashMap::new())
+        let ids = nodes.iter().map(|s| parse_node_id(s)).collect::<Result<HashSet<NodeId>>>()?;
+        let mut taken: HashSet<&str> = r.tree.children(&parent).iter().map(|n| n.name.as_str()).collect();
+        let mut ops = Vec::new();
+        for node in &ids {
+            let n = r.tree.nodes.get(node).filter(|_| *node != ROOT_NODE && r.tree.is_visible(node)).ok_or_else(|| Error::msg("not found"))?;
+            if n.parent == parent {
+                continue; // already there
+            }
+            // Items inside a folder that also moves go along with it.
+            if ids.iter().any(|other| other != node && r.tree.is_ancestor_or_self(other, node)) {
+                continue;
+            }
+            // Other clients would ignore such a move (spec §7.3).
+            if r.tree.is_ancestor_or_self(node, &parent) {
+                return Err(Error::msg(format!("“{}” cannot be moved into itself", n.name)));
+            }
+            if !taken.insert(&n.name) {
+                return Err(Error::msg(format!("“{}” already exists in the target folder", n.name)));
+            }
+            ops.push(Op::Move { node: *node, parent, name: n.name.clone() });
+        }
+        let moved = ops.len();
+        self.commit_ops(room, ops, HashMap::new())?;
+        Ok(moved)
     }
 
     pub fn delete(&mut self, room: &str, nodes: &[String]) -> Result<()> {

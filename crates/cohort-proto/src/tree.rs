@@ -306,7 +306,7 @@ impl Tree {
     }
 
     /// True if `anc` is `node` or one of its ancestors.
-    fn is_ancestor_or_self(&self, anc: &NodeId, node: &NodeId) -> bool {
+    pub fn is_ancestor_or_self(&self, anc: &NodeId, node: &NodeId) -> bool {
         let mut cur = *node;
         let mut guard = 0;
         loop {

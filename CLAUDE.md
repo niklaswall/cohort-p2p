@@ -155,6 +155,7 @@ M1 behavior and shortcuts (revisit later):
 - Each change recomputes the whole room state (`compute_state` + tree rebuild). Ancestor checks are BFS, and search is a linear scan. Fine for thousands of entries, not for 10⁵+. Planned: incremental state plus a persistent index.
 - Large changes split into Content entries of about 512 KiB. A batch with more than 4096 new blobs goes into an `add_list` blob.
 - File keys are reused for a new version only if the previous one is in the current epoch (§7.4); otherwise a fresh key is used.
+- Dragging files and folders inside the app moves them (`app/src/lib/drag.svelte.ts`, `Engine::move_nodes`): one entry per move, within one room only, refused on a name clash. It uses pointer events, because Tauri's handler for files dropped from the desktop blocks HTML5 drag and drop on Windows.
 - An accepted invite makes the room "pending" (the Join is stored in the keystore). `Engine::ingest_entries` activates it when the chain arrives (M2).
 - GC (`Engine::collect_garbage`) exists but is not scheduled yet.
 

@@ -360,3 +360,58 @@ fn export_stays_inside_the_destination() {
     assert_eq!(escaped.len(), 2);
     assert!(escaped.iter().all(|p| p.starts_with(&out) && !p.components().any(|c| c.as_os_str() == "..")), "{escaped:?}");
 }
+
+#[test]
+fn move_nodes_in_one_change() {
+    let tmp = tempfile::tempdir().unwrap();
+    let src = tmp.path().join("src");
+    std::fs::create_dir_all(&src).unwrap();
+    for n in ["a.txt", "b.txt"] {
+        std::fs::write(src.join(n), n).unwrap();
+    }
+    let mut e = engine(&tmp.path().join("data"));
+    e.create_keystore("correct horse battery").unwrap();
+    let (room, _) = e.create_room("R", None, false).unwrap();
+    let docs = e.mkdir(&room, "root", "Docs").unwrap();
+    let sub = e.mkdir(&room, &docs, "Sub").unwrap();
+    import(&mut e, &room, "root", &[src.join("a.txt"), src.join("b.txt")]);
+    let names = |e: &Engine, dir: &str| {
+        let mut v: Vec<String> = e.list(&room, dir).unwrap().into_iter().map(|r| r.name).collect();
+        v.sort();
+        v
+    };
+    let rows = e.list(&room, "root").unwrap();
+    let (a, b) = (find(&rows, "a.txt").id.clone(), find(&rows, "b.txt").id.clone());
+    let entries = |e: &Engine| e.status(&room).unwrap().entries;
+
+    // Several items in, as one chain entry.
+    let before = entries(&e);
+    assert_eq!(e.move_nodes(&room, &[a.clone(), b.clone()], &sub).unwrap(), 2);
+    assert_eq!(entries(&e), before + 1);
+    assert_eq!(names(&e, &sub), ["a.txt", "b.txt"]);
+    assert_eq!(names(&e, "root"), ["Docs"]);
+
+    // Content survives the move.
+    let w = export(&e, &room, &a, &tmp.path().join("out"));
+    assert_eq!(std::fs::read(&w[0]).unwrap(), b"a.txt");
+
+    // Moving to where it already is changes nothing; a folder never goes into itself.
+    let before = entries(&e);
+    assert_eq!(e.move_nodes(&room, std::slice::from_ref(&a), &sub).unwrap(), 0);
+    assert!(e.move_nodes(&room, std::slice::from_ref(&docs), &sub).is_err());
+    assert!(e.move_nodes(&room, std::slice::from_ref(&docs), &docs).is_err());
+    assert!(e.move_nodes(&room, std::slice::from_ref(&b), &a).is_err(), "a file is not a folder");
+
+    // A name clash refuses the whole move.
+    import(&mut e, &room, "root", &[src.join("a.txt")]);
+    let clash = before + 1;
+    assert_eq!(entries(&e), clash);
+    assert!(e.move_nodes(&room, &[a.clone(), b.clone()], "root").is_err());
+    assert_eq!(entries(&e), clash);
+    assert_eq!(names(&e, &sub), ["a.txt", "b.txt"]);
+
+    // Out again. An item inside a folder that also moves stays in that folder.
+    assert_eq!(e.move_nodes(&room, &[sub.clone(), b.clone()], "root").unwrap(), 1);
+    assert_eq!(names(&e, "root"), ["Docs", "Sub", "a.txt"]);
+    assert_eq!(names(&e, &sub), ["a.txt", "b.txt"]);
+}

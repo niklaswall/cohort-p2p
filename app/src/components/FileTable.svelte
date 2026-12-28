@@ -8,11 +8,13 @@
 <script lang="ts">
   import Icon from "./Icon.svelte";
   import { collator, fmtDate, fmtSize } from "../lib/api";
+  import { beginDrag, drag, dropKey } from "../lib/drag.svelte";
 
   type Col = "name" | "size" | "created" | "updated" | "room";
 
-  let { rows, selection = $bindable(), showRoom = false, empty = "This folder is empty.", onopen, oncontext }: {
+  let { rows, selection = $bindable(), showRoom = false, empty = "This folder is empty.", candrag, onopen, oncontext }: {
     rows: Row[]; selection: Set<string>; showRoom?: boolean; empty?: string;
+    candrag: (r: Row) => boolean;
     onopen: (r: Row) => void; oncontext: (e: MouseEvent, r: Row | null) => void;
   } = $props();
 
@@ -61,10 +63,13 @@
     oncontext(e, r);
   }
 
-  function dragstart(e: DragEvent, r: Row) {
-    if (!selection.has(r.key)) selection = new Set([r.key]);
-    const ids = sorted.filter((x) => selection.has(x.key) && x.room === r.room).map((x) => x.id);
-    e.dataTransfer?.setData("application/x-cohort-node", JSON.stringify({ room: r.room, ids }));
+  function pointerdown(e: PointerEvent, r: Row) {
+    beginDrag(e, () => {
+      if (!candrag(r)) return null;
+      if (!selection.has(r.key)) { selection = new Set([r.key]); anchor = r.key; }
+      const picked = sorted.filter((x) => selection.has(x.key) && x.room === r.room);
+      return { room: r.room, ids: picked.map((x) => x.id), label: picked.length === 1 ? r.name : `${picked.length} items` };
+    });
   }
 
   function keydown(e: KeyboardEvent) {
@@ -74,7 +79,7 @@
   const arrow = (c: Col): "chevron-up" | "chevron-down" | null => (sortCol === c ? (asc ? "chevron-up" : "chevron-down") : null);
 </script>
 
-<div class="wrap" role="grid" tabindex="0" onkeydown={keydown}
+<div class="wrap" data-drag-scroll role="grid" tabindex="0" onkeydown={keydown}
   oncontextmenu={(e) => { if (e.target === e.currentTarget) { e.preventDefault(); selection = new Set(); oncontext(e, null); } }}
   onclick={(e) => { if (e.target === e.currentTarget) selection = new Set(); }}>
   <table>
@@ -94,9 +99,11 @@
     </thead>
     <tbody>
       {#each sorted as r (r.key)}
-        <tr class:sel={selection.has(r.key)} draggable="true"
+        <tr class:sel={selection.has(r.key)} class:over={r.is_dir && drag.over === dropKey(r.room, r.id)}
+          class:moving={drag.items?.room === r.room && drag.items.ids.includes(r.id)}
+          data-drop-room={r.is_dir ? r.room : undefined} data-drop-dir={r.is_dir ? r.id : undefined}
           onclick={(e) => click(e, r)} ondblclick={() => onopen(r)} oncontextmenu={(e) => context(e, r)}
-          ondragstart={(e) => dragstart(e, r)}>
+          onpointerdown={(e) => pointerdown(e, r)}>
           <td class="name" title={r.name}>
             <span class="ico" class:dir={r.is_dir}><Icon name={r.is_dir ? "folder" : "file"} fill={r.is_dir} /></span>
             <span class="label">{r.name}</span>
@@ -128,6 +135,8 @@
   td { padding: 0 10px; height: 28px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; user-select: none; }
   tbody tr:hover { background: var(--hover); }
   tbody tr.sel { background: var(--accent-soft); }
+  tbody tr.over { outline: 2px dashed var(--accent); outline-offset: -2px; background: var(--accent-soft); }
+  tbody tr.moving { opacity: 0.5; }
   .num { text-align: right; font-variant-numeric: tabular-nums; }
   td:not(.name):not(.loc) { color: var(--muted); font-variant-numeric: tabular-nums; }
   .name { display: flex; align-items: center; gap: 7px; height: 28px; }

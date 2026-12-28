@@ -3,13 +3,13 @@
   import TreeNode from "./TreeNode.svelte";
   import { byName, type DirNode, type RoomSummary, ROOT } from "../lib/api";
 
-  let { rooms, trees, selected, expanded, onsearch, onselect, ontoggle, ondropnode, oncreate, onjoin, onroommenu }: {
+  let { rooms, trees, selected, expanded, onsearch, onselect, ontoggle, candrag, oncreate, onjoin, onroommenu }: {
     rooms: RoomSummary[]; trees: Record<string, DirNode>;
     selected: string | null; expanded: Set<string>;
     onsearch: () => void;
     onselect: (room: string, dir: string) => void;
     ontoggle: (key: string) => void;
-    ondropnode: (room: string, node: string, target: string) => void;
+    candrag: (room: string) => boolean;
     oncreate: () => void; onjoin: () => void;
     onroommenu: (e: MouseEvent, room: string) => void;
   } = $props();
@@ -18,7 +18,7 @@
 </script>
 
 <nav class="side" aria-label="Rooms">
-  <div class="tree" role="tree">
+  <div class="tree" data-drag-scroll role="tree">
     <div class="row search" class:sel={selected === "search"} role="treeitem" aria-selected={selected === "search"}
       tabindex="0" onclick={onsearch} onkeydown={(e) => e.key === "Enter" && onsearch()}>
       <span class="ico"><Icon name="search" /></span><span>Search</span>
@@ -33,7 +33,7 @@
         </div>
       {:else if trees[r.id]}
         <div class="room">
-          <TreeNode node={{ ...trees[r.id], name: r.name }} room={r.id} depth={0} {selected} {expanded} {onselect} {ontoggle} {ondropnode} oncontext={(e) => onroommenu(e, r.id)} />
+          <TreeNode node={{ ...trees[r.id], name: r.name }} room={r.id} depth={0} {selected} {expanded} {onselect} {ontoggle} {candrag} oncontext={(e) => onroommenu(e, r.id)} />
         </div>
       {/if}
     {:else}

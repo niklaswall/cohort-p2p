@@ -5,6 +5,7 @@
   import { getCurrentWebview } from "@tauri-apps/api/webview";
   import { open } from "@tauri-apps/plugin-dialog";
   import { api, errText, ROOT, type AppInfo, type DirNode, type NetInfo, type OpInfo, type RoomStatus, type RoomSummary } from "./lib/api";
+  import { drag, dropKey, setDragHandlers, type DragItems, type DropTarget } from "./lib/drag.svelte";
   import Unlock from "./components/Unlock.svelte";
   import Sidebar from "./components/Sidebar.svelte";
   import FileTable, { type Row } from "./components/FileTable.svelte";
@@ -169,9 +170,38 @@
     for (const [rid, ids] of byRoom) await guard(api.exportNodes(rid, ids, dest));
   }
 
-  async function moveNode(roomId: string, node: string, target: string) {
-    await guard(api.moveNode(roomId, node, target));
+  function findDir(n: DirNode | undefined, id: string): DirNode | null {
+    if (!n || n.id === id) return n ?? null;
+    for (const c of n.children) { const r = findDir(c, id); if (r) return r; }
+    return null;
   }
+  const canMoveIn = (roomId: string) => {
+    const r = rooms.find((x) => x.id === roomId);
+    return !!r && !r.pending && rank(r.role) >= 2;
+  };
+
+  /** Moves stay inside a room: another room has other keys and members. */
+  function canDrop(items: DragItems, target: DropTarget): boolean {
+    if (items.room !== target.room || !canMoveIn(target.room)) return false;
+    const tree = trees[target.room];
+    // Not into a dragged folder or anything below it.
+    if (items.ids.some((id) => { const d = findDir(tree, id); return d && findDir(d, target.dir); })) return false;
+    // Not where everything already is.
+    const inTarget = new Set(findDir(tree, target.dir)?.children.map((c) => c.id));
+    for (const r of rows) {
+      const parent = view.kind === "room" ? view.dir : r.parent;
+      if (r.room === target.room && parent === target.dir) inTarget.add(r.id);
+    }
+    return !items.ids.every((id) => inTarget.has(id));
+  }
+  setDragHandlers({
+    allowed: canDrop,
+    drop: (items, t) => { void guard(api.moveNodes(items.room, items.ids, t.dir)); },
+    hover: (t) => {
+      const key = dropKey(t.room, t.dir);
+      if (drag.items?.room === t.room && !expanded.has(key)) toggle(key);
+    },
+  });
 
   function contextMenu(e: MouseEvent, r: Row | null) {
     menu = { x: Math.min(e.clientX, window.innerWidth - 220), y: Math.min(e.clientY, window.innerHeight - 260), row: r };
@@ -249,7 +279,7 @@
     <div class="side">
       <Sidebar {rooms} {trees} selected={selKey} {expanded}
         onsearch={() => { view = { kind: "search" }; selection = new Set(); }}
-        onselect={select} ontoggle={toggle} ondropnode={moveNode}
+        onselect={select} ontoggle={toggle} candrag={canMoveIn}
         oncreate={() => (dialog = { kind: "create" })} onjoin={() => (dialog = { kind: "join" })} onroommenu={roomMenu} />
     </div>
 
@@ -265,7 +295,8 @@
           <nav class="crumbs" aria-label="Path">
             {#each crumbs as c, i (c.id)}
               {#if i}<span class="muted sep"><Icon name="chevron-right" size={12} /></span>{/if}
-              <button class="crumb" class:cur={i === crumbs.length - 1} onclick={() => view.kind === "room" && select(view.room, c.id)}>{c.name}</button>
+              <button class="crumb" class:cur={i === crumbs.length - 1} class:over={drag.over === dropKey(here?.room ?? "", c.id)}
+                data-drop-room={here?.room} data-drop-dir={c.id} onclick={() => view.kind === "room" && select(view.room, c.id)}>{c.name}</button>
             {:else}
               <b>{room?.name}</b>
             {/each}
@@ -298,7 +329,7 @@
         {:else}
           <FileTable {rows} bind:selection showRoom={view.kind === "search"}
             empty={view.kind === "search" ? (query.trim() ? "No matches." : "Type to search file and folder names in all rooms.") : canWrite ? "This folder is empty. Drop files here to encrypt and add them." : "This folder is empty."}
-            onopen={openRow} oncontext={contextMenu} />
+            candrag={(r) => canMoveIn(r.room)} onopen={openRow} oncontext={contextMenu} />
         {/if}
       </section>
       {#if dropping}<div class="dropzone">Drop to encrypt into this folder</div>{/if}
@@ -308,6 +339,10 @@
       <StatusBar {ops} {status} {net} roomName={room?.name ?? null} />
     </div>
   </div>
+
+  {#if drag.items}
+    <div class="ghost" class:ok={drag.over} style:left="{drag.x + 12}px" style:top="{drag.y + 10}px">{drag.items.label}</div>
+  {/if}
 
   {#if menu}
     <div class="menu" style:left="{menu.x}px" style:top="{menu.y}px" role="menu">
@@ -411,6 +446,13 @@
   .crumbs { display: flex; align-items: center; gap: 2px; min-width: 0; overflow: hidden; }
   .crumb { border: none; background: none; padding: 3px 6px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 220px; }
   .crumb.cur { font-weight: 600; }
+  .crumb.over { outline: 2px dashed var(--accent); outline-offset: -2px; background: var(--accent-soft); }
+  .ghost {
+    position: fixed; z-index: 70; pointer-events: none; max-width: 260px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+    padding: 4px 10px; border-radius: 6px; background: var(--panel); border: 1px solid var(--border); opacity: 0.8;
+    box-shadow: 0 4px 14px rgb(0 0 0 / 0.2);
+  }
+  .ghost.ok { border-color: var(--accent); opacity: 1; }
   .content { flex: 1; min-height: 0; }
   .dropzone {
     position: absolute; inset: 52px 10px 10px; border: 2px dashed var(--accent); border-radius: 10px; display: grid;

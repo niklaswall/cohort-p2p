@@ -443,8 +443,8 @@ fn rename(app: AppHandle, state: State<AppState>, room: String, node: String, na
 }
 
 #[tauri::command]
-fn move_node(app: AppHandle, state: State<AppState>, room: String, node: String, parent: String) -> CmdResult<()> {
-    state.engine.lock().unwrap().move_node(&room, &node, &parent).map_err(err)?;
+fn move_nodes(app: AppHandle, state: State<AppState>, room: String, nodes: Vec<String>, parent: String) -> CmdResult<()> {
+    state.engine.lock().unwrap().move_nodes(&room, &nodes, &parent).map_err(err)?;
     let _ = app.emit("room-changed", &room);
     Ok(())
 }
@@ -674,7 +674,7 @@ fn main() {
             room_status,
             mkdir,
             rename,
-            move_node,
+            move_nodes,
             delete_nodes,
             import_paths,
             export_nodes,
