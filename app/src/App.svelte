@@ -4,12 +4,13 @@
   import { listen } from "@tauri-apps/api/event";
   import { getCurrentWebview } from "@tauri-apps/api/webview";
   import { open } from "@tauri-apps/plugin-dialog";
-  import { api, errText, ROOT, type AppInfo, type DirNode, type NetInfo, type OpInfo, type RoomStatus, type RoomSummary } from "./lib/api";
+  import { api, errText, isProgram, ROOT, type AppInfo, type DirNode, type NetInfo, type OpenedInfo, type OpInfo, type RoomStatus, type RoomSummary } from "./lib/api";
   import { drag, dropKey, setDragHandlers, type DragItems, type DropTarget } from "./lib/drag.svelte";
   import Unlock from "./components/Unlock.svelte";
   import Sidebar from "./components/Sidebar.svelte";
   import FileTable, { type Row } from "./components/FileTable.svelte";
   import StatusBar from "./components/StatusBar.svelte";
+  import Modal from "./components/Modal.svelte";
   import Prompt from "./components/Prompt.svelte";
   import Confirm from "./components/Confirm.svelte";
   import CreateRoom from "./components/CreateRoom.svelte";
@@ -17,12 +18,14 @@
   import JoinDialog from "./components/JoinDialog.svelte";
   import MembersDialog from "./components/MembersDialog.svelte";
   import DeleteRoom from "./components/DeleteRoom.svelte";
+  import OpenedChanged from "./components/OpenedChanged.svelte";
   import NetworkDialog from "./components/NetworkDialog.svelte";
 
   type View = { kind: "search" } | { kind: "room"; room: string; dir: string };
   type Dialog =
     | { kind: "mkdir" } | { kind: "rename"; row: Row } | { kind: "delete"; rows: Row[] }
-    | { kind: "create" } | { kind: "join" } | { kind: "invite" } | { kind: "members" } | { kind: "network" } | { kind: "forget" } | { kind: "deleteRoom"; room: RoomSummary } | null;
+    | { kind: "create" } | { kind: "join" } | { kind: "invite" } | { kind: "members" } | { kind: "network" } | { kind: "forget" }
+    | { kind: "run"; row: Row } | { kind: "discard"; names: string[]; then: "lock" | "quit" } | { kind: "deleteRoom"; room: RoomSummary } | null;
 
   let info = $state<AppInfo | null>(null);
   let rooms = $state<RoomSummary[]>([]);
@@ -35,10 +38,14 @@
   let ops = $state<OpInfo[]>([]);
   let nets = $state<NetInfo[]>([]);
   let dialog = $state<Dialog>(null);
+  let opened = $state<OpenedInfo[]>([]);
+  /** The next changed file to ask about. */
+  const changed = $derived(opened.find((f) => f.stage === "changed") ?? null);
   let menu = $state<{ x: number; y: number; row: Row | null; room?: RoomSummary } | null>(null);
   const menuRoom = $derived(menu?.room ?? null);
   const menuRow = $derived(menu?.row ?? null);
   let toast = $state("");
+  let leftovers = $state<string[]>([]);
   let query = $state("");
   let dropping = $state(false);
 
@@ -138,13 +145,15 @@
 
   function openRow(r: Row) {
     if (r.is_dir) { expandTo(r.room, r.id); select(r.room, r.id); return; }
-    if (view.kind === "search") {
-      // Show the file in its folder.
-      const parent = r.parent ?? ROOT;
-      expandTo(r.room, parent);
-      select(r.room, parent);
-      selection = new Set([r.key]);
-    }
+    if (isProgram(r.name)) dialog = { kind: "run", row: r };
+    else void guard(api.openFile(r.room, r.id));
+  }
+
+  function showInFolder(r: Row) {
+    const parent = r.parent ?? ROOT;
+    expandTo(r.room, parent);
+    select(r.room, parent);
+    selection = new Set([r.key]);
   }
 
   // ---------------------------------------------------------- actions
@@ -216,6 +225,12 @@
     menu = { x: e.clientX, y: Math.min(e.clientY, window.innerHeight - 140), row: null, room: r };
   }
 
+  async function requestLock() {
+    const names = await api.unsavedOpened();
+    if (names.length) dialog = { kind: "discard", names, then: "lock" };
+    else await lock();
+  }
+
   async function lock() {
     await api.lock();
     rooms = []; trees = {}; rows = []; status = null; view = { kind: "search" }; query = "";
@@ -224,6 +239,7 @@
 
   async function afterUnlock() {
     await loadInfo();
+    void api.openedLeftovers().then((l) => { leftovers = l; });
     await refreshRooms();
     const first = [...rooms].sort((a, b) => a.name.localeCompare(b.name))[0];
     if (first && !first.pending) { expanded = new Set([`${first.id}/${ROOT}`]); select(first.id, ROOT); }
@@ -239,6 +255,8 @@
     loadInfo();
     const unsubs: Array<Promise<() => void>> = [
       listen<OpInfo[]>("ops", (e) => { ops = e.payload; }),
+      listen<OpenedInfo[]>("opened", (e) => { opened = e.payload; }),
+      listen<string[]>("quit-blocked", (e) => { dialog = { kind: "discard", names: e.payload, then: "quit" }; }),
       listen<NetInfo[]>("net", (e) => { nets = e.payload; }),
       listen<string>("room-changed", async (e) => {
         await refreshRooms();
@@ -259,7 +277,7 @@
   });
 
   function globalKey(e: KeyboardEvent) {
-    if (dialog || !info?.unlocked) return;
+    if (dialog || changed || !info?.unlocked) return;
     if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
     if (e.key === "F2" && selectedRows.length === 1 && canWrite) dialog = { kind: "rename", row: selectedRows[0] };
     if (e.key === "Delete" && selectedRows.length && canWrite) dialog = { kind: "delete", rows: selectedRows };
@@ -311,7 +329,7 @@
           <button onclick={() => (dialog = { kind: "invite" })} disabled={!canInvite} title="Invite a member">Invite…</button>
         {/if}
         <button onclick={() => (dialog = { kind: "network" })} title="Network status and relays">Network</button>
-        <button class="icon" onclick={lock} title="Lock (forget keys in memory)" aria-label="Lock"><Icon name="lock" /></button>
+        <button class="icon" onclick={() => guard(requestLock())} title="Lock (forget keys in memory)" aria-label="Lock"><Icon name="lock" /></button>
       </header>
 
       <section class="content">
@@ -381,6 +399,19 @@
     <DeleteRoom room={dialog.room} onclose={() => (dialog = null)} ondeleted={refreshRooms} />
   {:else if dialog?.kind === "forget" && room}
     {@render forgetDialog(room.id)}
+  {:else if dialog?.kind === "run"}
+    {@render runDialog(dialog.row)}
+  {:else if dialog?.kind === "discard"}
+    {@render discardDialog(dialog.names, dialog.then)}
+  {:else if leftovers.length}
+    <Modal title="Changes from an earlier session" onclose={() => (leftovers = [])}>
+      <p class="text">Cohort did not close properly while these files were open. They have changes that were not uploaded, and are stored
+        unencrypted. Add them to a room or copy them if you need them, then delete them.</p>
+      {#each leftovers as path (path)}<code class="path">{path}</code>{/each}
+      {#snippet actions()}<button class="primary" onclick={() => (leftovers = [])}>Close</button>{/snippet}
+    </Modal>
+  {:else if changed}
+    {#key changed.id}<OpenedChanged file={changed} roomName={rooms.find((r) => r.id === changed.roomId)?.name ?? "the room"} />{/key}
   {/if}
 {/if}
 
@@ -395,8 +426,8 @@
 {/snippet}
 
 {#snippet rowMenu(r: Row, rRole: string | null)}
-  {#if r.is_dir}<button role="menuitem" onclick={() => openRow(r)}>Open</button>{/if}
-  {#if view.kind === "search" && !r.is_dir}<button role="menuitem" onclick={() => openRow(r)}>Show in folder</button>{/if}
+  <button role="menuitem" disabled={!r.is_dir && rank(rRole) < 1} onclick={() => openRow(r)}>Open</button>
+  {#if view.kind === "search" && !r.is_dir}<button role="menuitem" onclick={() => showInFolder(r)}>Show in folder</button>{/if}
   <button role="menuitem" disabled={rank(rRole) < 1} onclick={() => decrypt(selectedRows, false)}>Decrypt to Downloads</button>
   <button role="menuitem" disabled={rank(rRole) < 1} onclick={() => decrypt(selectedRows, true)}>Decrypt to…</button>
   {#if view.kind === "room"}
@@ -422,6 +453,18 @@
       ? `Delete “${items[0].name}” for all members of the room? Its content stays restorable for the room's retention period.`
       : `Delete ${items.length} items for all members of the room? Their content stays restorable for the room's retention period.`}
     onconfirm={async () => { await api.deleteNodes(items[0].room, items.map((r) => r.id)); selection = new Set(); }} />
+{/snippet}
+
+{#snippet runDialog(row: Row)}
+  <Confirm title="Open a program?" danger ok="Open anyway" onclose={() => (dialog = null)}
+    message={`“${row.name}” can run code on this computer. Only open it if you trust the member who added it.`}
+    onconfirm={async () => { void guard(api.openFile(row.room, row.id)); }} />
+{/snippet}
+
+{#snippet discardDialog(names: string[], then: "lock" | "quit")}
+  <Confirm title="Files are still open" danger ok={then === "lock" ? "Lock anyway" : "Quit anyway"} onclose={() => (dialog = null)}
+    message={`Still open, or changed but not uploaded: ${names.map((n) => `“${n}”`).join(", ")}. Changes that were not uploaded will be lost.`}
+    onconfirm={then === "lock" ? lock : api.quit} />
 {/snippet}
 
 {#snippet forgetDialog(id: string)}
@@ -467,6 +510,8 @@
   .menu button { border: none; background: none; text-align: left; padding: 6px 10px; border-radius: 5px; }
   .menu button:hover:not(:disabled) { background: var(--accent-soft); }
   .menu hr { border: none; border-top: 1px solid var(--border); margin: 4px 2px; }
+  .text { margin: 0; line-height: 1.5; }
+  .path { overflow-wrap: anywhere; user-select: text; }
   .danger { color: var(--danger); }
   .toast {
     position: fixed; right: 14px; bottom: 40px; z-index: 60; max-width: 460px; display: flex; gap: 10px; align-items: center;

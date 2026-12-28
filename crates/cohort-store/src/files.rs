@@ -132,6 +132,48 @@ fn prepare_path(
         return Ok(None);
     }
     let existing = existing.filter(|e| !e.is_dir);
+    let (prepared, _) = prepare_file(&target.blob_dir, &target.params, path, name, existing, p, progress, cancel)?;
+    Ok(Some(prepared))
+}
+
+/// Snapshot handed out by the engine for a new version of one file.
+pub struct UpdateTarget {
+    pub blob_dir: PathBuf,
+    pub params: RoomParams,
+    pub name: String,
+    pub node: ExistingNode,
+}
+
+/// Encrypt `path` as the next version of an existing file, whatever its local
+/// name is. Returns the new version's ID and the hash of the content read.
+pub fn prepare_update(
+    target: &UpdateTarget,
+    path: &Path,
+    progress: &mut dyn FnMut(&Progress),
+    cancel: &AtomicBool,
+) -> Result<(Prepared, VersionId, [u8; 32])> {
+    let mut p = Progress { done_bytes: 0, total_bytes: std::fs::metadata(path)?.len(), current: String::new() };
+    let (prepared, hash) =
+        prepare_file(&target.blob_dir, &target.params, path, target.name.clone(), Some(target.node.clone()), &mut p, progress, cancel)?;
+    let Prepared::File { version, .. } = &prepared else { unreachable!("prepare_file returns a file") };
+    let id = version.id;
+    Ok((prepared, id, hash))
+}
+
+/// Encrypt one file. Also returns the hash of the content that was read.
+#[allow(clippy::too_many_arguments)]
+fn prepare_file(
+    blob_dir: &Path,
+    params: &RoomParams,
+    path: &Path,
+    name: String,
+    existing: Option<ExistingNode>,
+    p: &mut Progress,
+    progress: &mut dyn FnMut(&Progress),
+    cancel: &AtomicBool,
+) -> Result<(Prepared, [u8; 32])> {
+    let md = std::fs::metadata(path)?;
+    let mut hasher = blake3::Hasher::new();
     let file_key = existing.as_ref().and_then(|e| e.reuse_key).unwrap_or_else(crypto::random);
     let version_id: VersionId = crypto::random();
     p.current = name.clone();
@@ -140,9 +182,9 @@ fn prepare_path(
     let f = std::fs::File::open(path)?;
     let chunker = fastcdc::v2020::StreamCDC::new(
         BufReader::with_capacity(1 << 20, f),
-        target.params.cdc_min as u32,
-        target.params.cdc_avg as u32,
-        target.params.cdc_max as u32,
+        params.cdc_min as u32,
+        params.cdc_avg as u32,
+        params.cdc_max as u32,
     );
     let mut chunks: Vec<ChunkRef> = Vec::new();
     let mut blobs: Vec<(BlobId, u64)> = Vec::new();
@@ -150,8 +192,9 @@ fn prepare_path(
     for c in chunker {
         check_cancel(cancel)?;
         let c = c.map_err(|e| Error::msg(format!("reading {}: {e}", path.display())))?;
+        hasher.update(&c.data);
         let enc = blob::encrypt_chunk(&file_key, &c.data);
-        store_blob(&target.blob_dir, &enc.chunk_ref.blob_id, &enc.blob)?;
+        store_blob(blob_dir, &enc.chunk_ref.blob_id, &enc.blob)?;
         blobs.push((enc.chunk_ref.blob_id, enc.blob.len() as u64));
         chunks.push(enc.chunk_ref);
         size += c.length as u64;
@@ -160,7 +203,7 @@ fn prepare_path(
     }
     let manifest = if chunks.len() > MAX_INLINE_CHUNKS {
         let (iid, iblob) = blob::encrypt_index(&file_key, &version_id, &chunks);
-        store_blob(&target.blob_dir, &iid, &iblob)?;
+        store_blob(blob_dir, &iid, &iblob)?;
         blobs.push((iid, iblob.len() as u64));
         Manifest::Index(iid)
     } else {
@@ -177,7 +220,8 @@ fn prepare_path(
         manifest,
         file_key,
     };
-    Ok(Some(Prepared::File { name, existing, version, attrs: Attrs { mtime: Some(mtime), mode: None }, blobs }))
+    let attrs = Attrs { mtime: Some(mtime), mode: None };
+    Ok((Prepared::File { name, existing, version, attrs, blobs }, *hasher.finalize().as_bytes()))
 }
 
 pub fn store_blob(blob_dir: &Path, id: &BlobId, data: &[u8]) -> Result<()> {

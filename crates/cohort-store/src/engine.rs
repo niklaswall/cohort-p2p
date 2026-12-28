@@ -3,7 +3,7 @@
 //! IDs cross the UI boundary as lowercase hex strings.
 
 use crate::error::{Error, Result};
-use crate::files::{ExistingNode, ExportItem, ExportPlan, ImportTarget, Prepared};
+use crate::files::{ExistingNode, ExportItem, ExportPlan, ImportTarget, Prepared, UpdateTarget};
 use crate::fsutil::now_ms;
 use crate::keystore::{EpochSecret, Keystore, PendingJoin, RoomSecrets};
 use crate::room::Room;
@@ -12,7 +12,7 @@ use cohort_proto::crypto::{self, Argon2Params, KemKey, SigningKey};
 use cohort_proto::entry::{self, Entry, EpochKeys, GenesisPrivate, Header, KeyWrap, MemberKeys, Public};
 use cohort_proto::invite::{self, InvitePayload};
 use cohort_proto::tree::{self, normalize_name, Node, Op, OpCtx, Tree};
-use cohort_proto::types::{BlobId, Id32, Kind, NodeId, Role, RoomParams, ROOT_NODE, ZERO32};
+use cohort_proto::types::{BlobId, Id32, Kind, NodeId, Role, RoomParams, VersionId, ROOT_NODE, ZERO32};
 use serde::Serialize;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -114,7 +114,27 @@ pub struct CreatedInvite {
     pub expires_at: u64,
 }
 
+/// See [`Engine::open_plan`].
+pub struct OpenPlan {
+    pub name: String,
+    pub version: VersionId,
+    /// We may upload changes.
+    pub writable: bool,
+    pub files: ExportPlan,
+}
+
 // ------------------------------------------------------------ helpers
+
+fn export_item(rel_path: PathBuf, v: &tree::Version) -> ExportItem {
+    ExportItem {
+        rel_path,
+        version_id: v.id,
+        file_key: v.file_key,
+        manifest: v.manifest.clone(),
+        size: v.size,
+        mtime: v.mtime,
+    }
+}
 
 pub fn id_hex(b: &[u8]) -> String {
     hex::encode(b)
@@ -688,6 +708,52 @@ impl Engine {
         self.commit_ops(room, ops, adds)
     }
 
+    /// Plan opening a file with another application (see [`crate::opened`]).
+    pub fn open_plan(&self, room: &str, node: &str) -> Result<OpenPlan> {
+        let r = self.room(room)?;
+        let id = parse_node_id(node)?;
+        let n = r.tree.nodes.get(&id).filter(|n| !n.is_dir && r.tree.is_visible(&id)).ok_or_else(|| Error::msg("file not found"))?;
+        let v = &n.current().ok_or_else(|| Error::msg("file not found"))?.version;
+        // The real name, not the display name: a "(conflict …)" suffix would
+        // hide the extension that selects the application.
+        let local = crate::files::local_name(&n.name, cfg!(windows));
+        Ok(OpenPlan {
+            name: n.name.clone(),
+            version: v.id,
+            writable: r.state.role_of(&r.me) >= Some(Role::Writer),
+            files: ExportPlan {
+                blob_dir: Room::blob_dir(&r.dir),
+                roots: vec![(local.clone(), false)],
+                dirs: Vec::new(),
+                items: vec![export_item(PathBuf::from(local), v)],
+            },
+        })
+    }
+
+    /// Snapshot for [`crate::files::prepare_update`]: a new version of a file,
+    /// edited from version `base`. Only `base` is superseded, so versions that
+    /// others added meanwhile are kept as conflicts, not silently replaced.
+    pub fn update_target(&self, room: &str, node: &str, base: &VersionId) -> Result<UpdateTarget> {
+        let r = self.room(room)?;
+        require(r.state.role_of(&r.me), Role::Writer, "change files")?;
+        let n = r.tree.nodes.get(&parse_node_id(node)?).filter(|n| !n.is_dir).ok_or_else(|| Error::msg("file not found"))?;
+        let v = n.versions.get(base).ok_or_else(|| Error::msg("the version that was opened is gone"))?;
+        let epoch = r.dag.get(&v.ctx.entry).map(|e| e.header.epoch_id);
+        let reuse_key = (epoch == Some(r.current_epoch())).then_some(v.version.file_key);
+        Ok(UpdateTarget {
+            blob_dir: Room::blob_dir(&r.dir),
+            params: r.state.params.clone(),
+            name: n.name.clone(),
+            node: ExistingNode { id: n.id, is_dir: false, reuse_key, heads: vec![*base] },
+        })
+    }
+
+    /// Commit a [`crate::files::prepare_update`]. If the file was deleted in
+    /// the meantime, this brings it back.
+    pub fn commit_update(&mut self, room: &str, prepared: Prepared) -> Result<()> {
+        self.commit_import(room, "root", vec![prepared])
+    }
+
     /// Plan an explicit decrypt of the given nodes (files or folders).
     pub fn export_plan(&self, room: &str, nodes: &[String]) -> Result<ExportPlan> {
         let r = self.room(room)?;
@@ -702,14 +768,7 @@ impl Engine {
                     add_node(t, &t.nodes[&cid], rel.join(names.pick(&name)), plan);
                 }
             } else if let Some(v) = n.current() {
-                plan.items.push(ExportItem {
-                    rel_path: rel,
-                    version_id: v.version.id,
-                    file_key: v.version.file_key,
-                    manifest: v.version.manifest.clone(),
-                    size: v.version.size,
-                    mtime: v.version.mtime,
-                });
+                plan.items.push(export_item(rel, &v.version));
             }
         }
         for s in nodes {

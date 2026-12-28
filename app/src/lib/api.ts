@@ -20,6 +20,11 @@ export interface OpInfo {
   id: number; kind: string; label: string; roomId: string; doneBytes: number; totalBytes: number;
   current: string; state: "running" | "done" | "failed" | "cancelled"; message: string | null; started: number;
 }
+/** A file opened with another application. */
+export interface OpenedInfo {
+  id: number; roomId: string; node: string; name: string; stage: "open" | "changed" | "uploading";
+  closed: boolean; error: string | null;
+}
 export interface InviteInfo { room_id: string; room_name: string | null; role: string; expires_at: number; already_member: boolean }
 
 export interface MemberRow {
@@ -58,6 +63,12 @@ export const api = {
   deleteNodes: (room: string, nodes: string[]) => invoke<void>("delete_nodes", { room, nodes }),
   importPaths: (room: string, parent: string, paths: string[]) => invoke<number>("import_paths", { room, parent, paths }),
   exportNodes: (room: string, nodes: string[], dest: string | null) => invoke<number>("export_nodes", { room, nodes, dest }),
+  openFile: (room: string, node: string) => invoke<void>("open_file", { room, node }),
+  uploadOpened: (id: number) => invoke<void>("upload_opened", { id }),
+  discardOpened: (id: number) => invoke<void>("discard_opened", { id }),
+  unsavedOpened: () => invoke<string[]>("unsaved_opened"),
+  openedLeftovers: () => invoke<string[]>("opened_leftovers"),
+  quit: () => invoke<void>("quit"),
   listOps: () => invoke<OpInfo[]>("list_ops"),
   cancelOp: (id: number) => invoke<void>("cancel_op", { id }),
   createInvite: (room: string, role: string, label: string | null, ttlDays: number | null, savePath: string) =>
@@ -99,6 +110,16 @@ export function fmtSize(n: number | null | undefined): string {
   let v = n;
   while (v >= 1000 && i < units.length - 1) { v /= 1000; i++; }
   return `${i === 0 ? v : numFmt.format(v)} ${units[i]}`;
+}
+
+/** Files that run code when opened, on Windows or a Linux desktop. */
+const programs = new Set((
+  "appimage appref-ms application bat chm cmd com cpl deb desktop diagcab exe gadget hta inf iso img jar js jse lnk msc msi msix msp " +
+  "pif ps1 psm1 py pyw rdp reg rpm run scf scr settingcontent-ms sh url vb vbe vbs vhd vhdx ws wsf wsh xll"
+).split(" "));
+export function isProgram(name: string): boolean {
+  // Windows ignores dots and spaces at the end.
+  return programs.has(name.replace(/[. ]+$/, "").split(".").slice(1).pop()?.toLowerCase() ?? "");
 }
 
 export function errText(e: unknown): string {

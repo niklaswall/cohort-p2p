@@ -13,6 +13,9 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager, State};
 
+mod launch;
+mod opened;
+
 type CmdResult<T> = Result<T, String>;
 
 fn err(e: impl std::fmt::Display) -> String {
@@ -118,6 +121,7 @@ struct AppState {
     ops: Arc<Ops>,
     /// One network node per room (milestone 2), keyed by room id hex.
     net: Arc<Mutex<HashMap<String, RoomNode>>>,
+    opened: Arc<opened::Opened>,
 }
 
 /// Parse a relay address; it must name the relay's peer id.
@@ -374,9 +378,10 @@ async fn unlock(state: State<'_, AppState>, passphrase: String) -> CmdResult<()>
 }
 
 #[tauri::command]
-fn lock(state: State<AppState>) {
+fn lock(app: AppHandle, state: State<AppState>) {
     stop_nodes(&state.net);
     state.engine.lock().unwrap().lock();
+    state.opened.close(&app, None);
 }
 
 #[tauri::command]
@@ -607,6 +612,11 @@ fn forget_pending(state: State<AppState>, room: String) -> CmdResult<()> {
 /// its keys and encrypted data.
 #[tauri::command]
 async fn delete_room(app: AppHandle, state: State<'_, AppState>, room: String) -> CmdResult<()> {
+    let (opened, id) = (state.opened.clone(), room.clone());
+    let unsaved = tauri::async_runtime::spawn_blocking(move || opened.unsaved(Some(&id))).await.map_err(err)?;
+    if let Some(name) = unsaved.first() {
+        return Err(format!("“{name}” from this room is still open or has changes that were not uploaded; close it first"));
+    }
     if !state.ops.cancel_room(&room).await {
         return Err("files of this room are still being processed; try again in a moment".into());
     }
@@ -617,6 +627,9 @@ async fn delete_room(app: AppHandle, state: State<'_, AppState>, room: String) -
     let engine = state.engine.clone();
     let id = room.clone();
     let res = tauri::async_runtime::spawn_blocking(move || engine.lock().unwrap().delete_room(&id).map_err(err)).await.map_err(err)?;
+    if res.is_ok() {
+        state.opened.close(&app, Some(&room));
+    }
     // The labels of finished operations contain file names.
     state.ops.forget_room(&app, &room);
     if res.is_err() {
@@ -630,15 +643,23 @@ fn main() {
     let engine = Arc::new(Mutex::new(Engine::new(Engine::default_data_dir())));
     let net: Arc<Mutex<HashMap<String, RoomNode>>> = Arc::default();
     let (watch_engine, watch_net) = (engine.clone(), net.clone());
+    let opened: Arc<opened::Opened> = Arc::default();
+    let watch_opened = opened.clone();
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
-        .manage(AppState { engine, ops: Arc::new(Ops::default()), net })
+        .manage(AppState { engine, ops: Arc::new(Ops::default()), net, opened })
+        .on_window_event(|w, e| {
+            if let tauri::WindowEvent::CloseRequested { api, .. } = e {
+                opened::close_requested(w.app_handle(), api);
+            }
+        })
         .setup(move |app| {
             if let Some(w) = app.get_webview_window("main") {
                 let _ = w.set_title("Cohort");
             }
             // Tell the UI when sync changed a room, and report peer status.
             let handle = app.handle().clone();
+            opened::watch(handle.clone(), watch_opened);
             tauri::async_runtime::spawn(async move {
                 let mut last: HashMap<String, (usize, Vec<[u8; 32]>, bool)> = HashMap::new();
                 loop {
@@ -693,7 +714,19 @@ fn main() {
             set_net_settings,
             get_room_ports,
             set_room_ports,
+            opened::open_file,
+            opened::upload_opened,
+            opened::discard_opened,
+            opened::unsaved_opened,
+            opened::opened_leftovers,
+            opened::quit,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running Cohort");
+        .build(tauri::generate_context!())
+        .expect("error while running Cohort")
+        .run(|app, event| {
+            // Do not leave decrypted files behind.
+            if let tauri::RunEvent::Exit = event {
+                app.state::<AppState>().opened.close(app, None);
+            }
+        });
 }

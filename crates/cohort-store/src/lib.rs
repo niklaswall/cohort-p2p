@@ -7,6 +7,7 @@ pub mod files;
 pub mod fsutil;
 pub mod keystore;
 pub mod net_api;
+pub mod opened;
 pub mod room;
 
 pub use engine::Engine;

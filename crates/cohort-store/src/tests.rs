@@ -2,7 +2,8 @@
 //! milestone 2's network sync will.
 
 use crate::engine::Engine;
-use crate::files::{prepare_import, run_export};
+use crate::files::{prepare_import, prepare_update, run_export};
+use crate::opened::OpenedFile;
 use cohort_proto::types::{Role, RoomParams};
 use std::path::Path;
 use std::sync::atomic::AtomicBool;
@@ -414,4 +415,78 @@ fn move_nodes_in_one_change() {
     assert_eq!(e.move_nodes(&room, &[sub.clone(), b.clone()], "root").unwrap(), 1);
     assert_eq!(names(&e, "root"), ["Docs", "Sub", "a.txt"]);
     assert_eq!(names(&e, &sub), ["a.txt", "b.txt"]);
+}
+
+#[test]
+fn edit_an_opened_file_and_upload_it() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut e = engine(&tmp.path().join("data"));
+    e.create_keystore("correct horse battery").unwrap();
+    let (room, _) = e.create_room("R", None, false).unwrap();
+    let dir = e.mkdir(&room, "root", "d").unwrap();
+    let src = tmp.path().join("a.txt");
+    std::fs::write(&src, b"one").unwrap();
+    import(&mut e, &room, &dir, &[src.clone()]);
+    let node = e.list(&room, &dir).unwrap()[0].id.clone();
+    let no = AtomicBool::new(false);
+
+    let plan = e.open_plan(&room, &node).unwrap();
+    assert!(plan.writable);
+    let o = OpenedFile::create(&plan.files, true, &mut |_| {}, &no).unwrap();
+    assert_eq!(o.path().file_name().unwrap(), "a.txt");
+    assert_eq!(std::fs::read(o.path()).unwrap(), b"one");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let private = o.path().parent().unwrap().parent().unwrap();
+        assert_eq!(std::fs::metadata(private).unwrap().permissions().mode() & 0o777, 0o700);
+    }
+
+    // The upload follows the file even if it was renamed and moved meanwhile.
+    e.rename(&room, &node, "b.txt").unwrap();
+    e.move_nodes(&room, &[node.clone()], "root").unwrap();
+    std::fs::write(o.path(), b"two").unwrap();
+    let update = |e: &mut Engine, base| {
+        let target = e.update_target(&room, &node, base).unwrap();
+        let (prepared, version, hash) = prepare_update(&target, o.path(), &mut |_| {}, &no).unwrap();
+        e.commit_update(&room, prepared).unwrap();
+        assert_eq!(hash, *blake3::hash(&std::fs::read(o.path()).unwrap()).as_bytes());
+        version
+    };
+    let v2 = update(&mut e, &plan.version);
+    assert_eq!(e.open_plan(&room, &node).unwrap().version, v2);
+    let rows = e.list(&room, "root").unwrap();
+    let row = find(&rows, "b.txt");
+    assert_eq!((row.id.as_str(), row.conflicts), (node.as_str(), 0));
+    assert_eq!(std::fs::read(&export(&e, &room, &node, &tmp.path().join("out"))[0]).unwrap(), b"two");
+
+    // Someone else uploads a version while ours is being edited: both are kept.
+    std::fs::write(tmp.path().join("b.txt"), b"theirs").unwrap();
+    import(&mut e, &room, "root", &[tmp.path().join("b.txt")]);
+    std::fs::write(o.path(), b"three").unwrap();
+    let v3 = update(&mut e, &v2);
+    assert_eq!(e.list(&room, "root").unwrap().iter().find(|r| r.id == node).unwrap().conflicts, 1);
+
+    // Deleted while being edited: uploading brings it back.
+    e.delete(&room, &[node.clone()]).unwrap();
+    assert!(e.open_plan(&room, &node).is_err());
+    update(&mut e, &v3);
+    assert!(e.open_plan(&room, &node).is_ok());
+}
+
+#[test]
+fn an_opened_file_can_be_read_only() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut e = engine(&tmp.path().join("data"));
+    e.create_keystore("correct horse battery").unwrap();
+    let (room, _) = e.create_room("R", None, false).unwrap();
+    let src = tmp.path().join("a.txt");
+    std::fs::write(&src, b"one").unwrap();
+    import(&mut e, &room, "root", &[src]);
+    let plan = e.open_plan(&room, &e.list(&room, "root").unwrap()[0].id).unwrap();
+    let o = OpenedFile::create(&plan.files, false, &mut |_| {}, &AtomicBool::new(false)).unwrap();
+    let path = o.path().to_path_buf();
+    assert!(std::fs::metadata(&path).unwrap().permissions().readonly());
+    drop(o);
+    assert!(!path.exists());
 }

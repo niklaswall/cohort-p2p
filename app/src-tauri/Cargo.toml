@@ -18,3 +18,4 @@ cohort-store = { path = "../../crates/cohort-store" }
 cohort-proto.workspace = true
 cohort-net.workspace = true
 tokio.workspace = true
+open = { version = "5", features = ["shellexecute-on-windows"] }
