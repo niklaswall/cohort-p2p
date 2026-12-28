@@ -69,6 +69,13 @@ jobs:
       # Version from rust-toolchain.toml.
       - run: rustup toolchain install
 
+      # Rust always asks MSVC for PDB files, and link.exe fails on them for our
+      # larger test binaries (LNK1318, LIMIT). We do not ship them. This applies
+      # to every cargo call below, so they share the compiled dependencies.
+      - name: Turn off PDB files
+        if: runner.os == 'Windows'
+        run: echo "RUSTFLAGS=-Clink-arg=/DEBUG:NONE" >> "$GITHUB_ENV"
+
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
@@ -87,7 +94,7 @@ jobs:
       - name: Test
         env:
           AWS_LC_SYS_PREBUILT_NASM: "1"
-        run: cargo test --release --locked
+        run: cargo test --release --locked --no-fail-fast
 
       - name: Build the CLI
         env:
