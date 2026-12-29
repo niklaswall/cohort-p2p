@@ -57,8 +57,10 @@ pub struct OpenedFile {
     path: PathBuf,
     /// Hash of the content the room already has.
     original: [u8; 32],
-    /// The state whose content was last compared.
+    /// The state whose content was last compared. `None`: compare again.
     checked: Option<Stamp>,
+    /// Hash of the changed content that `poll` reported last.
+    reported: Option<[u8; 32]>,
     last: Option<Stamp>,
     quiet_since: Instant,
     held_since: Option<Instant>,
@@ -93,6 +95,7 @@ impl OpenedFile {
             path,
             original,
             checked: now,
+            reported: None,
             last: now,
             quiet_since: Instant::now(),
             held_since: None,
@@ -117,6 +120,10 @@ impl OpenedFile {
             let since = *self.held_since.get_or_insert(now);
             self.holds |= locked || now.duration_since(since) >= HOLDS;
             self.quiet_since = now;
+            // Size and time do not reveal every change (coarse clocks, or an
+            // application that restores the time), and the file may be deleted
+            // after this: compare the content.
+            self.checked = None;
             return Poll::Idle;
         }
         self.held_since = None;
@@ -134,7 +141,9 @@ impl OpenedFile {
             match hash_file(&self.path) {
                 Ok(h) => {
                     self.checked = current;
-                    if h != self.original {
+                    let new = h != self.original && self.reported != Some(h);
+                    self.reported = (h != self.original).then_some(h);
+                    if new {
                         return Poll::Changed { closed: self.holds };
                     }
                 }
@@ -149,6 +158,7 @@ impl OpenedFile {
         self.original = hash;
         // The file may have been saved again meanwhile: compare once more.
         self.checked = None;
+        self.reported = None;
         let _ = write_record(&mut self.record, &hash);
     }
 
@@ -159,7 +169,7 @@ impl OpenedFile {
     /// In use, or changed in a way `poll` has not reported yet.
     pub fn unsettled(&self) -> bool {
         let current = stamp(&self.path);
-        self.in_use() || (current.is_some() && current != self.checked && hash_file(&self.path).map_or(true, |h| h != self.original))
+        self.in_use() || (current.is_some() && current != self.checked && hash_file(&self.path).map_or(true, |h| h != self.original && self.reported != Some(h)))
     }
 }
 
@@ -297,20 +307,19 @@ mod tests {
         let original = hash_file(&path).unwrap();
         write_record(&mut record, &original).unwrap();
         let now = stamp(&path);
-        OpenedFile { path, original, checked: now, last: now, quiet_since: Instant::now(), held_since: None, holds: false, record, _dir: dir }
+        OpenedFile { path, original, checked: now, reported: None, last: now, quiet_since: Instant::now(), held_since: None, holds: false, record, _dir: dir }
     }
 
-    /// Poll once a second for `secs` simulated seconds; the last non-idle result.
+    /// Poll once a second for `secs` simulated seconds, or until something happens.
     fn run(o: &mut OpenedFile, clock: &mut Instant, secs: u64) -> Poll {
-        let mut res = Poll::Idle;
         for _ in 0..secs {
             *clock += Duration::from_secs(1);
             match o.poll_at(*clock) {
                 Poll::Idle => {}
-                p => res = p,
+                p => return p,
             }
         }
-        res
+        Poll::Idle
     }
 
     #[test]
@@ -369,10 +378,20 @@ mod tests {
         let mut t = Instant::now();
         let lock = o.path().with_file_name(".~lock.a.txt#");
         std::fs::write(&lock, b"").unwrap();
+        // Same size and time as before: only the content tells.
+        let before = stamp(o.path());
         std::fs::write(o.path(), b"two").unwrap();
+        File::options().write(true).open(o.path()).unwrap().set_modified(before.unwrap().modified.unwrap()).unwrap();
+        assert_eq!(stamp(o.path()), before);
         assert_eq!(run(&mut o, &mut t, 5), Poll::Idle);
         std::fs::remove_file(&lock).unwrap();
         assert_eq!(run(&mut o, &mut t, 3), Poll::Changed { closed: true });
+        // Not uploaded, then opened and closed again: not asked twice.
+        std::fs::write(&lock, b"").unwrap();
+        assert_eq!(run(&mut o, &mut t, 2), Poll::Idle);
+        std::fs::remove_file(&lock).unwrap();
+        assert!(!o.unsettled());
+        assert_eq!(run(&mut o, &mut t, 5), Poll::Closed);
     }
 
     #[test]
