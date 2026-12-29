@@ -24,6 +24,9 @@ env:
 jobs:
   build:
     name: ${{ matrix.name }}
+    # `tools/release.sh prepare` pushes its commit "Release <version>" together
+    # with the tag. The build of the tag covers it, so skip the one of main.
+    if: ${{ !(github.event_name == 'push' && github.ref == 'refs/heads/main' && startsWith(github.event.head_commit.message, 'Release ')) }}
     strategy:
       fail-fast: false
       matrix:
