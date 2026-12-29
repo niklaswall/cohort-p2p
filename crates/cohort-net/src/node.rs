@@ -304,6 +304,8 @@ struct Shared {
     stopping: AtomicBool,
     /// Set once the swarm is dropped.
     stopped: AtomicBool,
+    /// UDP sockets we listen on, to know when they are free again.
+    udp_sockets: Vec<std::net::SocketAddr>,
 }
 
 /// Handle to a running room node. Dropping it does not stop the node; call
@@ -598,6 +600,7 @@ impl RoomNode {
         let https_ports: HashSet<u16> =
             allowed.iter().filter(|a| is_wss(a)).filter_map(|a| port_of(a)).filter(|p| *p != 0).collect();
         let mut listening = 0;
+        let mut udp_sockets = Vec::new();
         let mut listen_errors = Vec::new();
         for a in allowed {
             let fixed = if cfg.stable_port { resolve(a) } else { a.clone() };
@@ -607,6 +610,9 @@ impl RoomNode {
                 continue;
             }
             let mut r = swarm.listen_on(fixed.clone());
+            if r.is_ok() {
+                udp_sockets.extend(udp_socket_addr(&fixed));
+            }
             if r.is_err() && fixed != *a {
                 r = swarm.listen_on(a.clone());
             }
@@ -657,6 +663,7 @@ impl RoomNode {
             tasks: Mutex::new(Vec::new()),
             stopping: AtomicBool::new(false),
             stopped: AtomicBool::new(false),
+            udp_sockets,
         });
         let sh = shared.clone();
         let mut net = NetState { cfg: cfg.clone(), ..Default::default() };
@@ -720,13 +727,18 @@ impl RoomNode {
         let _ = self.cmd.send(Cmd::Shutdown);
     }
 
-    /// Shut down and wait (up to 5 s) until the swarm and its sockets are gone.
+    /// Shut down and wait (up to 5 s) until the swarm and its sockets are gone,
+    /// so that a new node can listen on the same ports.
     pub async fn shutdown_and_wait(&self) {
         self.shutdown();
         for _ in 0..250 {
-            if self.shared.stopped.load(Ordering::Acquire) {
-                // Give the QUIC endpoint driver a moment to close its socket.
-                tokio::time::sleep(Duration::from_millis(50)).await;
+            // QUIC keeps its socket after the swarm is dropped, until the
+            // closed connections have drained (three probe timeouts, so it
+            // depends on the round-trip time). Nothing reports the end of
+            // that, so try the ports.
+            if self.shared.stopped.load(Ordering::Acquire)
+                && self.shared.udp_sockets.iter().all(|a| !matches!(std::net::UdpSocket::bind(a), Err(e) if e.kind() == std::io::ErrorKind::AddrInUse))
+            {
                 return;
             }
             tokio::time::sleep(Duration::from_millis(20)).await;
@@ -789,6 +801,20 @@ fn port_of(a: &Multiaddr) -> Option<u16> {
         Protocol::Udp(n) | Protocol::Tcp(n) => Some(n),
         _ => None,
     })
+}
+
+/// The UDP socket a listen address binds, if its port is fixed.
+fn udp_socket_addr(a: &Multiaddr) -> Option<std::net::SocketAddr> {
+    let mut it = a.iter();
+    let ip: std::net::IpAddr = match it.next()? {
+        Protocol::Ip4(ip) => ip.into(),
+        Protocol::Ip6(ip) => ip.into(),
+        _ => return None,
+    };
+    match it.next()? {
+        Protocol::Udp(port) if port != 0 => Some((ip, port).into()),
+        _ => None,
+    }
 }
 
 fn is_dns(a: &Multiaddr) -> bool {

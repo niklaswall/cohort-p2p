@@ -68,6 +68,8 @@ async fn members_find_each_other_via_records_and_cache() {
     // Restart Bob and Carol without Alice and without any bootstrap: the cache finds the way.
     an.shutdown_and_wait().await;
     bn.shutdown_and_wait().await;
+    // The port is free at once, although QUIC drains its connections for a while.
+    std::net::UdpSocket::bind(("127.0.0.1", bob_port)).expect("port free after shutdown");
     cn.shutdown_and_wait().await;
     let bn = RoomNode::start(bob.clone(), &room, cfg_port(bob_port)).await.unwrap();
     let cn = RoomNode::start(carol.clone(), &room, cfg_port(carol_port)).await.unwrap();
