@@ -16,7 +16,7 @@ The protocol is specified in [cohort-p2p.md](cohort-p2p.md).
 
 ## Installation
 
-Download the latest version from the [Releases page](https://github.com/niklaswall/cohort-p2p/releases). All packages are for 64-bit x86. `<version>` below stands for the version you downloaded, for example `0.1.0`.
+Download the latest version from the [Releases page](https://github.com/niklaswall/cohort-p2p/releases). All packages are for 64-bit x86. `<version>` below stands for the version you downloaded, for example `0.2.0`.
 
 | System | Package |
 |--------|---------|
