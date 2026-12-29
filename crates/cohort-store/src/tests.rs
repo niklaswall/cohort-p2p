@@ -234,6 +234,12 @@ fn net_settings_persist_encrypted() {
     e.unlock("settings passphrase").unwrap();
     assert_eq!(e.net_settings().unwrap(), s);
     assert_eq!(e.room_ports(&room).unwrap(), ports);
+    // Looking for updates is on until it is turned off.
+    assert!(e.update_check().unwrap());
+    e.set_update_check(false).unwrap();
+    e.lock();
+    e.unlock("settings passphrase").unwrap();
+    assert!(!e.update_check().unwrap());
     // Nothing readable on disk.
     for f in walk(tmp.path()) {
         let raw = std::fs::read(&f).unwrap();

@@ -1,0 +1,15 @@
+[package]
+name = "cohort-update"
+version = "0.2.0"
+license.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "Signed release manifests for application updates (D41)."
+
+[dependencies]
+cohort-proto.workspace = true
+base64 = "0.22"
+blake3.workspace = true
+hex.workspace = true
+serde.workspace = true
+serde_json = "1"

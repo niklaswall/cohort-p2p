@@ -19,3 +19,6 @@ cohort-proto.workspace = true
 cohort-net.workspace = true
 tokio.workspace = true
 open = { version = "5", features = ["shellexecute-on-windows"] }
+# Without "zip": our packages are not compressed again. See src/update.rs (D41).
+tauri-plugin-updater = { version = "~2.14", default-features = false, features = ["rustls-tls", "system-proxy"] }
+cohort-update.workspace = true

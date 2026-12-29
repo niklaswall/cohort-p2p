@@ -4,7 +4,7 @@
   import { listen } from "@tauri-apps/api/event";
   import { getCurrentWebview } from "@tauri-apps/api/webview";
   import { open } from "@tauri-apps/plugin-dialog";
-  import { api, errText, isProgram, ROOT, type AppInfo, type DirNode, type NetInfo, type OpenedInfo, type OpInfo, type RoomStatus, type RoomSummary } from "./lib/api";
+  import { api, errText, isProgram, ROOT, type AppInfo, type DirNode, type NetInfo, type OpenedInfo, type OpInfo, type RoomStatus, type RoomSummary, type UpdateInfo } from "./lib/api";
   import { drag, dropKey, setDragHandlers, type DragItems, type DropTarget } from "./lib/drag.svelte";
   import Unlock from "./components/Unlock.svelte";
   import Sidebar from "./components/Sidebar.svelte";
@@ -20,11 +20,13 @@
   import DeleteRoom from "./components/DeleteRoom.svelte";
   import OpenedChanged from "./components/OpenedChanged.svelte";
   import NetworkDialog from "./components/NetworkDialog.svelte";
+  import AboutDialog from "./components/AboutDialog.svelte";
+  import UpdateDialog from "./components/UpdateDialog.svelte";
 
   type View = { kind: "search" } | { kind: "room"; room: string; dir: string };
   type Dialog =
     | { kind: "mkdir" } | { kind: "rename"; row: Row } | { kind: "delete"; rows: Row[] }
-    | { kind: "create" } | { kind: "join" } | { kind: "invite" } | { kind: "members" } | { kind: "network" } | { kind: "forget" }
+    | { kind: "create" } | { kind: "join" } | { kind: "invite" } | { kind: "members" } | { kind: "network" } | { kind: "about" } | { kind: "forget" }
     | { kind: "run"; row: Row } | { kind: "discard"; names: string[]; then: "lock" | "quit" } | { kind: "deleteRoom"; room: RoomSummary } | null;
 
   let info = $state<AppInfo | null>(null);
@@ -46,6 +48,10 @@
   const menuRow = $derived(menu?.row ?? null);
   let toast = $state("");
   let leftovers = $state<string[]>([]);
+  /** A newer release, until the user installs it or chooses "Later". */
+  let update = $state<UpdateInfo | null>(null);
+  let version = $state("");
+  let lastUpdateCheck = 0;
   let query = $state("");
   let dropping = $state(false);
 
@@ -231,14 +237,27 @@
     else await lock();
   }
 
+  /** Look for a new release once a day, if the user has not turned it off. */
+  async function dailyUpdateCheck() {
+    if (!info?.unlocked || Date.now() - lastUpdateCheck < 24 * 3600_000) return;
+    lastUpdateCheck = Date.now();
+    try {
+      const s = await api.updateSettings();
+      version = s.version;
+      if (s.check && s.supported) update = await api.checkUpdate();
+    } catch (e) { console.warn(errText(e)); } // offline, for example; "About" shows errors
+  }
+
   async function lock() {
     await api.lock();
+    update = null; lastUpdateCheck = 0;
     rooms = []; trees = {}; rows = []; status = null; view = { kind: "search" }; query = "";
     await loadInfo();
   }
 
   async function afterUnlock() {
     await loadInfo();
+    void dailyUpdateCheck();
     void api.openedLeftovers().then((l) => { leftovers = l; });
     await refreshRooms();
     const first = [...rooms].sort((a, b) => a.name.localeCompare(b.name))[0];
@@ -273,11 +292,12 @@
       }),
     ];
     const timer = setInterval(() => { if (info?.unlocked) refreshStatus(); }, 4000);
-    return () => { clearInterval(timer); unsubs.forEach((u) => u.then((f) => f())); };
+    const updateTimer = setInterval(dailyUpdateCheck, 3600_000);
+    return () => { clearInterval(timer); clearInterval(updateTimer); unsubs.forEach((u) => u.then((f) => f())); };
   });
 
   function globalKey(e: KeyboardEvent) {
-    if (dialog || changed || !info?.unlocked) return;
+    if (dialog || changed || update || !info?.unlocked) return;
     if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
     if (e.key === "F2" && selectedRows.length === 1 && canWrite) dialog = { kind: "rename", row: selectedRows[0] };
     if (e.key === "Delete" && selectedRows.length && canWrite) dialog = { kind: "delete", rows: selectedRows };
@@ -354,7 +374,7 @@
     </main>
 
     <div class="status">
-      <StatusBar {ops} {status} {net} roomName={room?.name ?? null} />
+      <StatusBar {ops} {status} {net} roomName={room?.name ?? null} {version} onabout={() => (dialog = { kind: "about" })} />
     </div>
   </div>
 
@@ -393,6 +413,8 @@
     <InviteDialog room={room.id} roomName={room.name} myRole={room.role} downloadDir={info.downloadDir} onclose={() => (dialog = null)} />
   {:else if dialog?.kind === "network"}
     <NetworkDialog {rooms} {nets} onclose={() => (dialog = null)} />
+  {:else if dialog?.kind === "about"}
+    <AboutDialog onclose={() => (dialog = null)} onupdate={(u) => { dialog = null; update = u; }} />
   {:else if dialog?.kind === "members" && room}
     <MembersDialog room={room.id} roomName={room.name} onclose={() => (dialog = null)} />
   {:else if dialog?.kind === "deleteRoom"}
@@ -412,6 +434,8 @@
     </Modal>
   {:else if changed}
     {#key changed.id}<OpenedChanged file={changed} roomName={rooms.find((r) => r.id === changed.roomId)?.name ?? "the room"} />{/key}
+  {:else if update}
+    <UpdateDialog {update} current={version} onclose={() => (update = null)} />
   {/if}
 {/if}
 

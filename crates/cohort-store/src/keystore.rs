@@ -69,6 +69,8 @@ pub struct NetSettings {
 pub struct KeystoreData {
     pub rooms: BTreeMap<Id32, RoomSecrets>,
     pub net: NetSettings,
+    /// Do not look for new releases on GitHub (D41).
+    pub no_update_check: bool,
 }
 
 fn epoch_secret_value(k: &EpochSecret) -> Value {
@@ -114,11 +116,13 @@ impl KeystoreData {
             .put(1, Value::Bool(self.net.public))
             .opt(2, self.net.host.as_deref().map(t))
             .build();
-        MapBuilder::new().put(0, u(1)).put(1, arr(rooms)).put(2, net).build()
+        // Only written if set: versions before 0.3 do not know this key.
+        let no_update_check = self.no_update_check.then_some(Value::Bool(true));
+        MapBuilder::new().put(0, u(1)).put(1, arr(rooms)).put(2, net).opt(3, no_update_check).build()
     }
 
     fn from_value(v: &Value) -> Result<Self> {
-        let m = MapView::new(v, &[0, 1, 2])?;
+        let m = MapView::new(v, &[0, 1, 2, 3])?;
         if m.u64(0)? != 1 {
             return Err(Error::msg("unsupported keystore version"));
         }
@@ -160,7 +164,8 @@ impl KeystoreData {
                 }
             }
         };
-        Ok(Self { rooms, net })
+        let no_update_check = m.get(3).is_some() && m.bool(3)?;
+        Ok(Self { rooms, net, no_update_check })
     }
 }
 

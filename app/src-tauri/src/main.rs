@@ -15,6 +15,7 @@ use tauri::{AppHandle, Emitter, Manager, State};
 
 mod launch;
 mod opened;
+mod update;
 
 type CmdResult<T> = Result<T, String>;
 
@@ -102,6 +103,10 @@ impl Ops {
         false
     }
 
+    fn any_running(&self) -> bool {
+        self.list.lock().unwrap().values().any(|(o, _)| o.state == "running")
+    }
+
     fn forget_room(&self, app: &AppHandle, room: &str) {
         self.list.lock().unwrap().retain(|_, (o, _)| o.room_id != room);
         self.emit(app);
@@ -122,6 +127,7 @@ struct AppState {
     /// One network node per room (milestone 2), keyed by room id hex.
     net: Arc<Mutex<HashMap<String, RoomNode>>>,
     opened: Arc<opened::Opened>,
+    updates: update::Updates,
 }
 
 /// Parse a relay address; it must name the relay's peer id.
@@ -647,7 +653,8 @@ fn main() {
     let watch_opened = opened.clone();
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
-        .manage(AppState { engine, ops: Arc::new(Ops::default()), net, opened })
+        .plugin(tauri_plugin_updater::Builder::new().pubkey(cohort_update::MINISIGN_PUB.trim()).build())
+        .manage(AppState { engine, ops: Arc::new(Ops::default()), net, opened, updates: update::Updates::default() })
         .on_window_event(|w, e| {
             if let tauri::WindowEvent::CloseRequested { api, .. } = e {
                 opened::close_requested(w.app_handle(), api);
@@ -720,6 +727,11 @@ fn main() {
             opened::unsaved_opened,
             opened::opened_leftovers,
             opened::quit,
+            update::update_settings,
+            update::set_update_check,
+            update::check_update,
+            update::install_update,
+            update::open_releases,
         ])
         .build(tauri::generate_context!())
         .expect("error while running Cohort")

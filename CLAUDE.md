@@ -8,6 +8,7 @@ Cohort is a private, decentralized peer-to-peer file sharing system built around
 |------|---------|
 | `cohort-p2p.md` | The protocol specification. This is the source of truth for wire formats, crypto, and semantics. |
 | `README.md` | For users: installation from the releases, and running the CLI as a relay replica. Update it when the CLI options or package names change. |
+| `tools/release.sh` | Release tool (D41): `keygen`, `check-keys`, `prepare`, `publish`, `sign`. The private keys are in `release-keys/` (gitignored); never read, print or commit them. |
 | `CLAUDE.md` | This file: working rules, decision log, progress, open questions. |
 | `tools/gen-vectors/` | Rust program that generates spec Appendix B. Run `cargo run --release` there and paste the output over Appendix B whenever a construction changes. |
 | `crates/`, `app/` | Rust workspace (protocol core, store/engine) and the Tauri + Svelte client. See "Code layout" below. |
@@ -64,6 +65,7 @@ Cohort is a private, decentralized peer-to-peer file sharing system built around
 | D38 | 2026-12-28 | **Windows client and GitHub releases** (extends D28). `.github/workflows/build.yml` tests and builds on Linux (Ubuntu 22.04, for glibc 2.35) and Windows; a `v*` tag publishes a release. Packages are not code-signed. | Linux only |
 | D39 | 2026-12-28 | **MIT license.** Every package includes `LICENSE` and a generated `THIRD-PARTY-LICENSES.txt` (`tools/third-party-licenses.mjs`). New dependencies must be compatible with distributing MIT binaries (no GPL/AGPL). | 0BSD; MIT OR Apache-2.0 |
 | D40 | 2026-12-28 | **Double-click opens a file with its default application** (requested by the owner; details by Claude). The file is decrypted to a private temporary folder and watched. When it is released with changes, the app asks whether to upload them as a new version. Only the version that was opened is superseded, so concurrent edits become conflicts. No protocol change. | Decrypt to Downloads only |
+| D41 | 2026-12-29 | **In-app updates from GitHub releases.** The app looks for a release after unlocking and once a day (on by default, can be turned off) and asks before installing. Releases need two signatures: Ed25519, which Tauri's updater requires, and **ML-DSA-65** over a manifest with the version, notes and package hashes. Both private keys stay on the owner's computer, so CI only creates a draft release. The `.deb` and the CLI are updated by hand. No protocol change. | Signing keys as GitHub secrets; Tauri's signature only; silent updates; checks off by default |
 
 ### D19 (2026-12-23): derived design choices, confirmed by the owner
 
@@ -82,6 +84,7 @@ None currently open. New questions go here as they come up.
 - File-tree state has no finality: late low-depth entries force a recompute. Planned fix: owner/admin checkpoints (future work).
 - A just-reduced member can backdate reductions against members they outranked. This is DoS only and is recoverable by re-inviting.
 - Owners are fully trusted.
+- The release signatures (D41) prove that the owner published a build, not that GitHub built it honestly: `publish` signs what CI produced from the tagged commit. An attacker who controls GitHub can also hide new releases from the app.
 - About 800 members at most (wraps per `Rekey` must fit in 1 MiB).
 - Metadata visible to replicas (D10).
 
@@ -122,6 +125,7 @@ None currently open. New questions go here as they come up.
     - [x] 2026-12-28: D37 delete a room from this device: `Engine::delete_room`, `cohort delete-room ROOM --yes`, and the context menu of a room in the app's sidebar (confirmed by typing the room name).
     - [x] 2026-12-28: D40 open files with other applications: `cohort-store/src/opened.rs`, `app/src-tauri/src/{opened,launch}.rs`, `OpenedChanged.svelte`. Run end to end in the real app under WSLg with a stand-in for the default application. Not yet tried on Windows or with a real office suite.
     - [x] 2026-12-29: `RoomNode::shutdown_and_wait` waits until the UDP ports can be bound again. QUIC keeps its socket until closed connections have drained (three probe timeouts, longer on slow links or a busy CPU), so the fixed 50 ms wait before could make a restart on the same port fail with "address in use". This broke the Windows build of v0.2.0 (`peer_records`).
+    - [x] 2026-12-29: D41 in-app updates: `cohort-update`, `app/src-tauri/src/update.rs`, `UpdateDialog.svelte`, `AboutDialog.svelte`, `tools/release`. Rehearsed with throwaway keys and a stand-in for `gh`: publish, then a real AppImage updated itself from 0.2.0 to 0.3.0; forged releases were refused. On Windows it only compiles so far: updating through the installer is untested, and so is `publish` against the real GitHub.
     - [ ] Leaving a room: publish `Leave`, and issue the `Rekey` the spec requires after it (§6.3).
     - [ ] HTTPS limits: each room needs its own HTTPS port (no sharing of one 443 between rooms), no support for outgoing HTTP proxies, and DNS names resolve only for `/tls/ws` addresses, not for QUIC or plain TCP.
     - [ ] **libp2p-relay 0.22 bug** (to report upstream): when the relay server's status flips (first confirmed external address) while relayed connections are open, it notifies their dummy handlers and panics (`libp2p-swarm` handler/either.rs:110). A NAT'd node flips when its own relay address is confirmed. Workaround: the relay server runs only on nodes declared reachable (`listen_is_public`), and those do not reserve relays. So nodes that become reachable only via UPnP/AutoNAT do not relay yet (D33 intends they should).
@@ -136,11 +140,13 @@ None currently open. New questions go here as they come up.
 |------|----------|
 | `crates/cohort-proto` | Pure protocol logic, no I/O. Modules: `cbor` (strict deterministic CBOR), `crypto`, `entry` (headers, bodies, KeyWrap), `chain` (DAG plus `compute_state`: authorization §6.4/6.6, epochs, blob states; scenario tests in `chain/tests.rs`), `tree` (file tree CRDT §7), `blob` (§8 formats), `invite` (invite files, recovery phrases). |
 | `crates/cohort-store` | Client engine. `keystore` (Argon2id + XChaCha20 file, D27), `room` (on-disk room: `rooms/<id>/entries/*.cbor`, `rooms/<id>/blobs/<hh>/<id>`), `files` (FastCDC import, explicit decrypt export with progress and cancellation), `opened` (files opened with other applications, D40), `engine` (the API the UI calls; IDs are hex strings), `tests.rs` (two-device end-to-end tests). |
-| `app/src-tauri` | Tauri shell. Commands wrap `Engine`. Long imports/exports run on threads and report through `ops` events. `opened` (D40 sessions, reported through `opened` events), `launch` (default application). |
+| `app/src-tauri` | Tauri shell. Commands wrap `Engine`. Long imports/exports run on threads and report through `ops` events. `opened` (D40 sessions, reported through `opened` events), `launch` (default application), `update` (D41). |
 | `crates/cohort-net` | Networking. `node` (per-room swarm, its own libp2p identity derived locally from the room key; session tasks, sync, blob fetch, poll loop), `framing` (varint frames, records), `msg` (A.7 codec), `bao` (verified ranges), `wss` (TLS for the WebSocket transport, D36). `tests/two_nodes.rs` is the end-to-end network test. The engine side is `cohort-store/src/net_api.rs`. |
+| `crates/cohort-update` | Signed release manifest (D41): format, verification, and the public release keys in `keys/`. While those are empty, the app does not look for updates. |
 | `crates/cohort-cli` | Headless client `cohort` (init, create-room, invite, join, config, delete-room, ls, mkdir, add, get, run) for servers and network tests. Passphrase from `COHORT_PASSPHRASE`. |
 | `app/src` | Svelte 5 + TS UI. `App.svelte` (layout and actions), `components/` (Sidebar/TreeNode, FileTable, StatusBar, dialogs), `lib/api.ts` (typed commands, `Intl.Collator` sorting, formatting). |
 | `tools/gen-vectors` | Appendix B generator. |
+| `tools/release` | The program behind `tools/release.sh`. |
 | `tools/third-party-licenses.mjs` | Collects the license texts of all shipped dependencies; run by the release workflow. |
 
 Build and run:
@@ -149,7 +155,8 @@ Build and run:
 - The data dir is `$COHORT_DATA_DIR`, else `~/.local/share/cohort`.
 - Server binary for older glibc (e.g. Ubuntu 22.04 = 2.35): aws-lc (via quinn) links C23 symbols from glibc 2.38 when built here, so cross-build with `cargo zigbuild --release -p cohort-cli --target x86_64-unknown-linux-gnu.2.35` (Zig 0.13 in `~/.local/zig/zig-linux-x86_64-0.13.0` on PATH; `cargo install --locked cargo-zigbuild`).
 - HTTPS server: `cohort config ROOM --host files.example --port 443 --https-port 443` (QUIC on UDP 443, HTTPS on TCP 443), then `cohort run`; `invite` uses the saved host. Ports below 1024 need `sudo setcap cap_net_bind_service=+ep ./cohort`. `run --tls-cert/--tls-key` use a real certificate.
-- Release: set the same version in `app/src-tauri/tauri.conf.json`, `crates/cohort-cli/Cargo.toml` (and `Cargo.lock`), commit, then push a tag `v<version>`. A tag with a suffix (`v0.2.0-beta.1`) becomes a pre-release. The workflow fails if the versions differ.
+- Release (the owner runs these, see `README.md`): `tools/release.sh prepare <version>` sets the version everywhere, commits, tags and pushes. The workflow then builds a **draft** release, and `tools/release.sh publish <version>` signs and publishes it (needs `gh`). A version with a suffix (`0.3.0-beta.1`) becomes a pre-release, which the app does not offer. The workflow fails if the versions differ or the public release keys are empty.
+- Testing updates: a debug build reads the update file from `COHORT_UPDATE_URL`. Only packages update themselves (`npx tauri build --debug --bundles appimage`), and the public keys are compiled in, so use throwaway keys in a copy of the project.
 - Exported names are sanitized on Windows (`files::local_name`), because node names from other members may contain `\\`, `:` or device names.
 - Version pins for Rust 1.92: tauri 2.12.x (JS `@tauri-apps/api`/`cli` `~2.12` must match the crate's minor), tauri-plugin-dialog `~2.8`.
 

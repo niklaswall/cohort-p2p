@@ -1,0 +1,20 @@
+[package]
+name = "cohort-release"
+version = "0.2.0"
+license.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+description = "Creates the release signing keys, and signs and publishes releases"
+
+[dependencies]
+cohort-proto.workspace = true
+cohort-update.workspace = true
+base64 = "0.22"
+hex.workspace = true
+minisign = "0.7"
+rpassword = "7"
+semver = "1"
+serde_json = "1"
+tempfile.workspace = true
+zeroize.workspace = true

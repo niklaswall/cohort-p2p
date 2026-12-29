@@ -43,6 +43,14 @@ export interface NetSettings { relays: string[]; public: boolean; host: string |
 /** `port: null` uses `autoPort`; `httpsPort: null` turns HTTPS off. */
 export interface RoomPorts { port: number | null; httpsPort: number | null; autoPort: number; }
 
+export interface UpdateSettings {
+  version: string; check: boolean;
+  /** This build can look for updates (it knows the release keys). */
+  supported: boolean;
+}
+/** `installable`: false if the package has to be updated by hand. */
+export interface UpdateInfo { version: string; notes: string; installable: boolean }
+
 export const ROOT = "00000000000000000000000000000000";
 
 export const api = {
@@ -69,6 +77,11 @@ export const api = {
   unsavedOpened: () => invoke<string[]>("unsaved_opened"),
   openedLeftovers: () => invoke<string[]>("opened_leftovers"),
   quit: () => invoke<void>("quit"),
+  updateSettings: () => invoke<UpdateSettings>("update_settings"),
+  setUpdateCheck: (on: boolean) => invoke<void>("set_update_check", { on }),
+  checkUpdate: () => invoke<UpdateInfo | null>("check_update"),
+  installUpdate: () => invoke<void>("install_update"),
+  openReleases: () => invoke<void>("open_releases"),
   listOps: () => invoke<OpInfo[]>("list_ops"),
   cancelOp: (id: number) => invoke<void>("cancel_op", { id }),
   createInvite: (room: string, role: string, label: string | null, ttlDays: number | null, savePath: string) =>

@@ -32,5 +32,12 @@
     "category": "Utility",
     "license": "MIT",
     "shortDescription": "Private peer-to-peer file sharing"
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "",
+      "requireSignedVersion": true,
+      "windows": { "installMode": "passive" }
+    }
   }
 }

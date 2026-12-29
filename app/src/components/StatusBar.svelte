@@ -1,7 +1,9 @@
 <script lang="ts">
   import Icon from "./Icon.svelte";
   import { api, fmtSize, type NetInfo, type OpInfo, type RoomStatus } from "../lib/api";
-  let { ops, status, roomName, net }: { ops: OpInfo[]; status: RoomStatus | null; roomName: string | null; net: NetInfo | null } = $props();
+  let { ops, status, roomName, net, version, onabout }: {
+    ops: OpInfo[]; status: RoomStatus | null; roomName: string | null; net: NetInfo | null; version: string; onabout: () => void;
+  } = $props();
 
   const running = $derived(ops.filter((o) => o.state === "running"));
   const last = $derived([...ops].reverse().find((o) => o.state !== "running"));
@@ -42,6 +44,7 @@
       <b>{roomName}</b>: {pctFmt.format(status.local_percent)}% local
     </span>
   {/if}
+  <button class="about" onclick={onabout} title="About Cohort and updates">{version ? `v${version}` : "About"}</button>
 </footer>
 
 {#if showOps}
@@ -84,6 +87,7 @@
   .spin { width: 10px; height: 10px; border: 2px solid var(--accent); border-right-color: transparent; border-radius: 50%; animation: s 0.8s linear infinite; flex: none; }
   @keyframes s { to { transform: rotate(360deg); } }
   .local { white-space: nowrap; }
+  .about { border: none; background: none; padding: 2px 4px; font-size: 12px; color: var(--muted); white-space: nowrap; }
   .net { display: inline-flex; align-items: center; gap: 4px; color: var(--muted); white-space: nowrap; }
   .net.online { color: var(--ok); }
   .panel {

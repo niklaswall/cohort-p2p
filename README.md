@@ -55,6 +55,18 @@ Each release has a `SHA256SUMS.txt`. Put it in the same folder as the download a
 sha256sum --check --ignore-missing SHA256SUMS.txt
 ```
 
+### Updates
+
+From the first version after 0.2.0, the app looks for a new release on GitHub after you unlock it, and then once a day. It never installs anything without asking.
+
+| Package | Update |
+|---------|--------|
+| Windows, AppImage | Choose **Install and restart**. |
+| `.deb` | The app tells you about the new version. Download it and install it as above. |
+| Command line | Replace the program by hand. |
+
+The app only accepts releases signed with the project's own keys, which are not stored on GitHub. GitHub sees your IP address when the app checks. To turn the checks off, click the version number at the bottom right.
+
 ### First start
 
 Choose a passphrase. It protects your keys on this device and **cannot be recovered**. Then create a room, or join one with an invite file and its 12 words. See [Sending an invite safely](#sending-an-invite-safely).
@@ -212,6 +224,29 @@ Other members do not need this. They learn the server's address from the room, a
 - **One process at a time:** stop the service (`sudo systemctl stop cohort`) before running `cohortd` commands, and start it again afterwards.
 - **Updating:** replace `/usr/local/bin/cohort` and restart the service.
 - **All options:** run `cohort --help`.
+
+## Publishing a release (maintainers)
+
+Releases are built by GitHub Actions but signed on the maintainer's computer. Installed apps only accept signed releases. The tool runs on Linux and needs Rust, `git` and the [GitHub CLI](https://cli.github.com) (`gh auth login`).
+
+**Once:** create the signing keys.
+
+```sh
+tools/release.sh keygen
+```
+
+This writes the encrypted private keys to `release-keys/cohort-release.key`, which git ignores, and the public keys to `crates/cohort-update/keys/`. **Back up the private key file, and keep its passphrase somewhere else.** If you lose either, installed apps can never update automatically again. Test the backup with `tools/release.sh check-keys /path/to/backup`, then commit the public keys.
+
+**For each release:**
+
+```sh
+tools/release.sh prepare 0.3.0   # set the version, commit, tag and push
+# wait for the build on GitHub, which creates a draft release;
+# edit its notes there if you like: users see them in the app
+tools/release.sh publish 0.3.0   # download, sign and publish
+```
+
+A version with a suffix, such as `0.3.0-beta.1`, becomes a pre-release, which the app does not offer.
 
 ## License
 

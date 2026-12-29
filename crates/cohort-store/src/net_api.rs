@@ -52,6 +52,17 @@ impl NetIdentity {
 }
 
 impl Engine {
+    /// Whether to look for new releases (D41). On by default.
+    pub fn update_check(&self) -> Result<bool> {
+        Ok(!self.keystore_ref()?.data.no_update_check)
+    }
+
+    pub fn set_update_check(&mut self, on: bool) -> Result<()> {
+        let ks = self.ks()?;
+        ks.data.no_update_check = !on;
+        ks.save()
+    }
+
     /// Device-wide network settings (D33).
     pub fn net_settings(&self) -> Result<crate::keystore::NetSettings> {
         Ok(self.keystore_ref()?.data.net.clone())

@@ -2,3 +2,5 @@ target/
 *.swp
 .claude/settings.local.json
 /THIRD-PARTY-LICENSES.txt
+# Private release signing keys (tools/release.sh keygen). Never commit them.
+/release-keys/

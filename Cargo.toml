@@ -1,9 +1,9 @@
 [workspace]
 resolver = "2"
-members = ["crates/cohort-proto", "crates/cohort-store", "crates/cohort-net", "crates/cohort-cli", "tools/gen-vectors", "app/src-tauri"]
+members = ["crates/cohort-proto", "crates/cohort-store", "crates/cohort-net", "crates/cohort-cli", "crates/cohort-update", "tools/gen-vectors", "tools/release", "app/src-tauri"]
 # The Tauri app needs webkit2gtk/GTK dev packages, so plain `cargo build/test`
 # skips it. Build it with `cargo build -p cohort-app` or `npm run tauri dev` in app/.
-default-members = ["crates/cohort-proto", "crates/cohort-store", "crates/cohort-net", "crates/cohort-cli", "tools/gen-vectors"]
+default-members = ["crates/cohort-proto", "crates/cohort-store", "crates/cohort-net", "crates/cohort-cli", "crates/cohort-update", "tools/gen-vectors", "tools/release"]
 
 [workspace.package]
 edition = "2021"
@@ -30,6 +30,7 @@ tempfile = "3"
 cohort-proto = { path = "crates/cohort-proto" }
 cohort-store = { path = "crates/cohort-store" }
 cohort-net = { path = "crates/cohort-net" }
+cohort-update = { path = "crates/cohort-update" }
 libp2p = { version = "0.57", default-features = false, features = ["quic", "tokio", "macros", "mdns", "identify", "ed25519", "relay", "dcutr", "autonat", "upnp", "noise", "yamux", "tcp", "dns", "websocket"] }
 libp2p-stream = "0.5.0-alpha"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time"] }
