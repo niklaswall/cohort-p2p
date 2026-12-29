@@ -6,7 +6,7 @@ Cohort is a private, peer-to-peer file sharing application built around encrypte
 - **Post-quantum cryptography.** Members are authenticated with ML-DSA-65, and keys are exchanged with ML-KEM-768. Data is encrypted with XChaCha20-Poly1305.
 - **Peer to peer.** Devices connect directly over QUIC, TCP, or WebSocket over TLS (HTTPS). Members that are reachable from the internet help the others connect.
 - **Roles.** Each member is a replica, reader, writer, admin or owner. A **replica** stores and passes on encrypted data but cannot read it, so it can run on a server you do not fully trust.
-- **Invites.** An invite is a file plus 12 words. It works once and expires after 30 days by default.
+- **Invites.** An invite is a file, encrypted with a separate 12-word phrase. It works once and expires after 30 days by default.
 
 Replicas cannot see content, but they do see some metadata: member IDs and roles, IP addresses, and the sizes and timing of changes.
 
@@ -57,7 +57,18 @@ sha256sum --check --ignore-missing SHA256SUMS.txt
 
 ### First start
 
-Choose a passphrase. It protects your keys on this device and **cannot be recovered**. Then create a room, or join one with an invite file and its 12 words. Send the file and the words through different channels.
+Choose a passphrase. It protects your keys on this device and **cannot be recovered**. Then create a room, or join one with an invite file and its 12 words. See [Sending an invite safely](#sending-an-invite-safely).
+
+### Sending an invite safely
+
+An invite has two parts:
+
+- **The invite file** (`.cohort`) is encrypted with a key derived from the 12 words. Without the words it is unreadable, so you can send it openly, for example by email or chat.
+- **The 12 words** unlock the file. Send them **another way**, such as a phone call, a text message, or in person.
+
+Someone who intercepts only one of the two cannot use the invite. The words are chosen at random and carry 128 bits of entropy, so they cannot realistically be guessed.
+
+Never send both parts through the same channel. Anyone who has both can join the room in the recipient's place, as long as the invite is unused and has not expired.
 
 ## Run a relay replica on a Linux server
 
@@ -121,7 +132,7 @@ cohortd init
 
 ### 3. Join the room as a replica
 
-An admin or owner opens the room in the app, clicks **Invite…**, and chooses the role **replica**. Copy the invite file to the server, then join with the 12 words:
+An admin or owner opens the room in the app, clicks **Invite…**, and chooses the role **replica**. Copy the invite file to the server. It is encrypted, but [keep the 12 words separate](#sending-an-invite-safely). Then join with the 12 words:
 
 ```sh
 sudo install -m 600 -o cohort invite.cohort /var/lib/cohort/invite.cohort
