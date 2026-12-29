@@ -7,6 +7,7 @@ Cohort is a private, decentralized peer-to-peer file sharing system built around
 | File | Purpose |
 |------|---------|
 | `cohort-p2p.md` | The protocol specification. This is the source of truth for wire formats, crypto, and semantics. |
+| `README.md` | For users: installation from the releases, and running the CLI as a relay replica. Update it when the CLI options or package names change. |
 | `CLAUDE.md` | This file: working rules, decision log, progress, open questions. |
 | `tools/gen-vectors/` | Rust program that generates spec Appendix B. Run `cargo run --release` there and paste the output over Appendix B whenever a construction changes. |
 | `crates/`, `app/` | Rust workspace (protocol core, store/engine) and the Tauri + Svelte client. See "Code layout" below. |
