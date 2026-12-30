@@ -256,6 +256,8 @@ pub struct VersionState {
     pub version: Version,
     pub ctx: OpCtx,
     pub deleted: bool,
+    /// The `Delete` that removed this version, if any.
+    pub deleted_by: Option<OpCtx>,
     pub superseded: bool,
 }
 
@@ -290,6 +292,8 @@ impl Node {
 #[derive(Clone, Debug, Default)]
 pub struct Tree {
     pub nodes: HashMap<NodeId, Node>,
+    /// Applied `Delete` operations: (target node, context), in total order.
+    pub deletions: Vec<(NodeId, OpCtx)>,
 }
 
 impl Tree {
@@ -348,7 +352,7 @@ impl Tree {
                     return;
                 }
                 let mut n = new_node(*node, false, *parent, name, ctx, attrs.clone().unwrap_or_default());
-                n.versions.insert(version.id, VersionState { version: version.clone(), ctx, deleted: false, superseded: false });
+                n.versions.insert(version.id, VersionState { version: version.clone(), ctx, deleted: false, deleted_by: None, superseded: false });
                 self.nodes.insert(*node, n);
                 self.resurrect_ancestors(*node);
             }
@@ -362,7 +366,7 @@ impl Tree {
                         pv.superseded = true;
                     }
                 }
-                n.versions.insert(version.id, VersionState { version: version.clone(), ctx, deleted: false, superseded: false });
+                n.versions.insert(version.id, VersionState { version: version.clone(), ctx, deleted: false, deleted_by: None, superseded: false });
                 // Edit wins over a concurrent delete (§7.3).
                 self.resurrect_ancestors(*node);
             }
@@ -382,6 +386,7 @@ impl Tree {
                 if !self.nodes.contains_key(node) {
                     return;
                 }
+                self.deletions.push((*node, ctx));
                 let observed: HashMap<&NodeId, HashSet<&VersionId>> =
                     observed.iter().map(|(n, vs)| (n, vs.iter().collect())).collect();
                 let subtree: Vec<NodeId> = self
@@ -398,8 +403,9 @@ impl Tree {
                     }
                     if let Some(vs) = observed.get(id) {
                         for (vid, st) in n.versions.iter_mut() {
-                            if vs.contains(vid) {
+                            if vs.contains(vid) && !st.deleted {
                                 st.deleted = true;
+                                st.deleted_by = Some(ctx);
                             }
                         }
                     }
@@ -493,21 +499,29 @@ impl Tree {
             .collect()
     }
 
-    /// Blobs referenced by current and conflict versions (inline manifests and
-    /// index blobs). Superseded and deleted versions' blobs are droppable (§8.4).
-    pub fn referenced_blobs(&self) -> HashSet<BlobId> {
+    /// Blobs referenced by current and conflict versions: chunks, index
+    /// blobs, and the chunks listed in index blobs, which `load_index` reads.
+    /// Superseded and deleted versions' blobs are droppable (§8.4). The flag
+    /// is false if some index could not be read: the chunks it lists are
+    /// then unknown.
+    pub fn referenced_blobs(&self, load_index: &dyn Fn(&Version) -> Option<Vec<ChunkRef>>) -> (HashSet<BlobId>, bool) {
         let mut s = HashSet::new();
+        let mut complete = true;
         for n in self.nodes.values() {
             for v in n.live_versions().filter(|v| !v.superseded) {
                 match &v.version.manifest {
                     Manifest::Inline(c) => s.extend(c.iter().map(|c| c.blob_id)),
                     Manifest::Index(id) => {
                         s.insert(*id);
+                        match load_index(&v.version) {
+                            Some(c) => s.extend(c.iter().map(|c| c.blob_id)),
+                            None => complete = false,
+                        }
                     }
                 }
             }
         }
-        s
+        (s, complete)
     }
 }
 

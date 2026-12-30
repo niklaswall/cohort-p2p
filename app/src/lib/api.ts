@@ -10,9 +10,14 @@ export interface RoomSettingsInfo {
 }
 /** Only the fields that are set change; an empty description removes it. */
 export interface RoomSettingsChange { name?: string; description?: string; retention_days?: number; invite_ttl_days?: number }
+/** A deletion that can be undone within the retention period (D45). */
+export interface DeletedRow {
+  id: string; name: string; is_dir: boolean; folder: string; deleted_at: number; deleted_by: string;
+  deleted_by_name: string | null; files: number; size: number; can_restore: boolean; can_purge: boolean;
+}
 /** One version of a file (§7.3). */
 export interface VersionRow {
-  id: string; state: "current" | "conflict"; author: string; author_name: string | null;
+  id: string; state: "current" | "conflict" | "old"; author: string; author_name: string | null;
   time: number; mtime: number; size: number; local: boolean;
 }
 export interface DirNode { id: string; name: string; children: DirNode[] }
@@ -96,6 +101,10 @@ export const api = {
   listVersions: (room: string, node: string) => invoke<VersionRow[]>("list_versions", { room, node }),
   makeCurrent: (room: string, node: string, version: string) => invoke<void>("make_current", { room, node, version }),
   saveVersionAsFile: (room: string, node: string, version: string) => invoke<string>("save_version_as_file", { room, node, version }),
+  purgeVersion: (room: string, node: string, version: string) => invoke<void>("purge_version", { room, node, version }),
+  deletedItems: (room: string) => invoke<DeletedRow[]>("deleted_items", { room }),
+  restoreDeleted: (room: string, node: string) => invoke<void>("restore_deleted", { room, node }),
+  purgeDeleted: (room: string, node: string) => invoke<void>("purge_deleted", { room, node }),
   openFile: (room: string, node: string) => invoke<void>("open_file", { room, node }),
   uploadOpened: (id: number) => invoke<void>("upload_opened", { id }),
   discardOpened: (id: number) => invoke<void>("discard_opened", { id }),

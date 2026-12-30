@@ -522,7 +522,7 @@ Content.public = {
 }
 ```
 
-Writers MUST list in `drop` every blob that is no longer referenced by any live version after the entry's operations: blobs of deleted files, and blobs of superseded versions that no live version still references.
+Writers MUST list in `drop` every blob that is no longer referenced by any live version after the entry's operations: blobs of deleted files, and blobs of superseded versions that no live version still references. The chunks listed in an index blob count as referenced by its version. A writer that cannot read the index of some live version does not know which chunks it uses, so it MUST then drop only index blobs.
 
 ### 8.5 Retention and garbage collection
 
@@ -531,9 +531,9 @@ Writers MUST list in `drop` every blob that is no longer referenced by any live 
 - A blob is **retained** if it was added by an accepted entry and either has not been dropped, or was dropped by an accepted entry `D` with `D.time + retention_days > now` (local clock).
 - If a blob is dropped and then added again later in total order, it is live again.
 - Peers MUST keep and fetch all retained blobs. They SHOULD delete non-retained blobs, and MUST NOT request them.
-- Within the retention window, clients SHOULD offer restore of deleted files and old versions. Restoring is a `PutVersion` / `Create` that adds the blobs again.
+- Within the retention window, clients SHOULD offer restore of deleted files and old versions. Restoring is a `PutVersion` / `Create` that adds the blobs again (a copy, §7.4). A `PutVersion` on a deleted file brings back its deleted parent folders (§7.3); a deleted empty folder can only come back as a new folder (`Mkdir`).
 - **Purge.** An admin or owner can publish a `Purge` entry listing blob IDs. A purged blob stops being retained **immediately**, regardless of `retention_days` and even if live versions still reference it. Peers MUST delete it and MUST NOT request or serve it. Versions that reference it become unavailable, and clients show them as such. A purged blob becomes retained again only if an `add` that has the `Purge` in its causal past announces it again. Typical uses: cleaning up after evicting an abusive member, and deleting data that must not be kept.
-- GC is a local storage decision, not part of consensus. Clock skew between peers only shifts when blobs disappear, and a blob that is no longer retained is simply unavailable.
+- GC is a local storage decision, not part of consensus. Clock skew between peers only shifts when blobs disappear, and a blob that is no longer retained is simply unavailable. Peers SHOULD delete only blobs that the chain announced, so that blobs written for an entry that is not committed yet are kept.
 
 ---
 

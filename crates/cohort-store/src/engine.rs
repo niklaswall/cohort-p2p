@@ -177,7 +177,8 @@ pub struct CreatedInvite {
 #[derive(Serialize, Clone, Debug)]
 pub struct VersionRow {
     pub id: String,
-    /// "current" or "conflict" (§7.3).
+    /// "current", "conflict" (§7.3), or "old": superseded or deleted, and
+    /// still restorable within the retention period (§8.5).
     pub state: &'static str,
     pub author: String,
     pub author_name: Option<String>,
@@ -188,6 +189,29 @@ pub struct VersionRow {
     pub size: u64,
     /// All blobs of the version are stored locally.
     pub local: bool,
+}
+
+/// A deletion within the retention period: (target, delete context,
+/// [(file node, version to restore)]).
+type Deletion = (NodeId, tree::OpCtx, Vec<(NodeId, tree::Version)>);
+
+/// A deletion that can be undone (D45).
+#[derive(Serialize, Clone, Debug)]
+pub struct DeletedRow {
+    /// The deleted file or folder.
+    pub id: String,
+    pub name: String,
+    pub is_dir: bool,
+    /// Where it was, e.g. "/Reports/".
+    pub folder: String,
+    pub deleted_at: u64,
+    pub deleted_by: String,
+    pub deleted_by_name: Option<String>,
+    /// Files that a restore brings back, and their size.
+    pub files: usize,
+    pub size: u64,
+    pub can_restore: bool,
+    pub can_purge: bool,
 }
 
 /// See [`Engine::open_plan`].
@@ -615,7 +639,9 @@ impl Engine {
         let mut sim = r.tree.clone();
         let mut batch: Vec<Op> = Vec::new();
         let mut batch_adds: Vec<(BlobId, u64)> = Vec::new();
-        let mut before = sim.referenced_blobs();
+        let blob_dir = Room::blob_dir(&r.dir);
+        let load = |v: &tree::Version| Room::index_chunks(&blob_dir, v);
+        let mut before = sim.referenced_blobs(&load);
         let mut size = 0usize;
         let n = ops.len();
         for (i, op) in ops.into_iter().enumerate() {
@@ -627,8 +653,23 @@ impl Engine {
             sim.apply(&op, OpCtx { entry: ZERO32, author: r.me, time: now_ms(), order: usize::MAX });
             batch.push(op);
             if size >= BATCH_BYTES || i + 1 == n {
-                let after = sim.referenced_blobs();
-                let mut drop: Vec<BlobId> = before.difference(&after).copied().collect();
+                let after = sim.referenced_blobs(&load);
+                // If some live index is not stored here, any chunk may still be
+                // in use: then drop only index blobs, which belong to one version.
+                let index_blobs: HashSet<BlobId> = if after.1 {
+                    HashSet::new()
+                } else {
+                    sim.nodes
+                        .values()
+                        .flat_map(|n| n.versions.values())
+                        .filter_map(|v| match &v.version.manifest {
+                            tree::Manifest::Index(id) => Some(*id),
+                            _ => None,
+                        })
+                        .collect()
+                };
+                let mut drop: Vec<BlobId> =
+                    before.0.difference(&after.0).filter(|b| after.1 || index_blobs.contains(*b)).copied().collect();
                 drop.sort();
                 batch_adds.sort();
                 batch_adds.dedup();
@@ -841,20 +882,35 @@ impl Engine {
         r.tree.nodes.get(&id).filter(|n| !n.is_dir && r.tree.is_visible(&id)).ok_or_else(|| Error::msg("file not found"))
     }
 
-    /// The current and conflict versions of a file (§7.3), current first.
+    /// The versions of a file: current, then conflicts (§7.3), then older
+    /// versions that can still be restored (§8.5), each group newest first.
     pub fn versions(&self, room: &str, node: &str) -> Result<Vec<VersionRow>> {
         let r = self.room(room)?;
         let n = Self::file_node(r, node)?;
         let cur = n.current().map(|v| v.version.id);
-        let mut list: Vec<&tree::VersionState> = n.current().into_iter().chain(n.conflicts()).collect();
-        if list.len() > 1 {
-            list[1..].sort_by_key(|v| std::cmp::Reverse(v.ctx.order));
-        }
-        Ok(list
+        let mut conflicts = n.conflicts();
+        conflicts.sort_by_key(|v| std::cmp::Reverse(v.ctx.order));
+        let required = r.state.required_blobs(now_ms());
+        let mut old: Vec<&tree::VersionState> = n
+            .versions
+            .values()
+            .filter(|v| (v.deleted || v.superseded) && r.version_retained(&v.version, &required))
+            .collect();
+        old.sort_by_key(|v| std::cmp::Reverse(v.ctx.order));
+        let live: HashSet<VersionId> = conflicts.iter().map(|v| v.version.id).chain(cur).collect();
+        Ok(n.current()
             .into_iter()
+            .chain(conflicts)
+            .chain(old)
             .map(|v| VersionRow {
                 id: id_hex(&v.version.id),
-                state: if Some(v.version.id) == cur { "current" } else { "conflict" },
+                state: if Some(v.version.id) == cur {
+                    "current"
+                } else if live.contains(&v.version.id) {
+                    "conflict"
+                } else {
+                    "old"
+                },
                 author: id_hex(&v.ctx.author),
                 author_name: r.names.get(&v.ctx.author).and_then(|n| n.0.clone()),
                 time: v.ctx.time,
@@ -865,9 +921,13 @@ impl Engine {
             .collect())
     }
 
-    fn version_of<'a>(n: &'a Node, version: &str) -> Result<&'a tree::VersionState> {
+    /// A version of the node: live, or old but still retained (§8.5).
+    fn version_of<'a>(r: &Room, n: &'a Node, version: &str) -> Result<&'a tree::VersionState> {
         let id: VersionId = hex::decode(version).ok().and_then(|v| v.try_into().ok()).ok_or_else(|| Error::msg("bad version id"))?;
-        n.versions.get(&id).filter(|v| !v.deleted).ok_or_else(|| Error::msg("this version is gone"))
+        n.versions
+            .get(&id)
+            .filter(|v| (!v.deleted && !v.superseded) || r.version_retained(&v.version, &r.state.required_blobs(now_ms())))
+            .ok_or_else(|| Error::msg("this version is gone"))
     }
 
     /// Plan decrypting one version of a file. Conflict versions get the
@@ -875,7 +935,7 @@ impl Engine {
     pub fn export_version_plan(&self, room: &str, node: &str, version: &str) -> Result<ExportPlan> {
         let r = self.room(room)?;
         let n = Self::file_node(r, node)?;
-        let v = Self::version_of(n, version)?;
+        let v = Self::version_of(r, n, version)?;
         let name = if n.current().is_some_and(|c| c.version.id == v.version.id) {
             n.name.clone()
         } else {
@@ -944,7 +1004,7 @@ impl Engine {
         require(r.state.role_of(&r.me), Role::Writer, "change files")?;
         let n = Self::file_node(r, node)?;
         let node = n.id;
-        let v = Self::version_of(n, version)?.version.clone();
+        let v = Self::version_of(r, n, version)?.version.clone();
         let heads: Vec<VersionId> = n.versions.values().filter(|v| !v.deleted && !v.superseded).map(|v| v.version.id).collect();
         if heads == [v.id] {
             return Ok(());
@@ -961,9 +1021,9 @@ impl Engine {
         require(r.state.role_of(&r.me), Role::Writer, "change files")?;
         let n = Self::file_node(r, node)?;
         let (parent, old_node) = (n.parent, n.id);
-        let vs = Self::version_of(n, version)?;
+        let vs = Self::version_of(r, n, version)?;
         let v = vs.version.clone();
-        let is_conflict = !vs.superseded && n.current().is_some_and(|c| c.version.id != v.id);
+        let is_conflict = !vs.superseded && !vs.deleted && n.current().is_some_and(|c| c.version.id != v.id);
         let observed = vec![(old_node, vec![v.id])];
         let taken: HashSet<String> = r.tree.children(&parent).iter().map(|c| c.name.clone()).collect();
         let name = Self::name_with_author(r, &n.name, &vs.ctx.author);
@@ -977,6 +1037,152 @@ impl Engine {
         }
         self.commit_ops(room, ops, [(0, adds)].into())?;
         Ok(id_hex(&new_node))
+    }
+
+    // -------------------------------------------------------- deleted items and purge
+
+    /// The latest deletion of each node within the retention period, with the
+    /// files it removed that are still deleted and restorable: (target, delete
+    /// context, [(file node, version to restore)]). Newest first.
+    fn deletions(r: &Room) -> Vec<Deletion> {
+        let now = now_ms();
+        let retention = r.state.params.retention_days.saturating_mul(86_400_000);
+        let required = r.state.required_blobs(now);
+        let mut seen = HashSet::new();
+        let mut out = Vec::new();
+        for (target, ctx) in r.tree.deletions.iter().rev() {
+            if !seen.insert(*target) || ctx.time.saturating_add(retention) <= now {
+                continue;
+            }
+            let Some(t) = r.tree.nodes.get(target) else { continue };
+            let mut files = Vec::new();
+            for n in r.tree.nodes.values().filter(|n| !n.is_dir && !n.alive && r.tree.is_ancestor_or_self(target, &n.id)) {
+                // The version that was current when this deletion removed it.
+                let v = n
+                    .versions
+                    .values()
+                    .filter(|v| v.deleted_by.is_some_and(|d| d.entry == ctx.entry) && !v.superseded)
+                    .max_by_key(|v| v.ctx.order);
+                if let Some(v) = v.filter(|v| r.version_retained(&v.version, &required)) {
+                    files.push((n.id, v.version.clone()));
+                }
+            }
+            // An empty folder can come back too; otherwise show it only while
+            // something it removed is still deleted.
+            // (It is restored as a new folder, so hide it once one with its name is back.)
+            let empty_dir = t.is_dir
+                && !r.tree.is_visible(target)
+                && !r.tree.nodes.values().any(|n| n.parent == *target)
+                && !r.tree.children(&t.parent).iter().any(|c| c.is_dir && c.name == t.name);
+            if !files.is_empty() || empty_dir {
+                out.push((*target, *ctx, files));
+            }
+        }
+        out
+    }
+
+    /// Files and folders deleted within the retention period that can be
+    /// restored (§8.5, D45).
+    pub fn deleted_items(&self, room: &str) -> Result<Vec<DeletedRow>> {
+        let r = self.room(room)?;
+        let me = r.state.role_of(&r.me);
+        Ok(Self::deletions(r)
+            .into_iter()
+            .map(|(target, ctx, files)| {
+                let n = &r.tree.nodes[&target];
+                let mut path = r.tree.path(&n.parent);
+                path.insert(0, String::new());
+                DeletedRow {
+                    id: id_hex(&target),
+                    name: n.name.clone(),
+                    is_dir: n.is_dir,
+                    folder: path.join("/") + "/",
+                    deleted_at: ctx.time,
+                    deleted_by: id_hex(&ctx.author),
+                    deleted_by_name: r.names.get(&ctx.author).and_then(|n| n.0.clone()),
+                    files: files.len(),
+                    size: files.iter().map(|(_, v)| v.size).sum(),
+                    can_restore: me >= Some(Role::Writer),
+                    can_purge: me >= Some(Role::Admin),
+                }
+            })
+            .collect())
+    }
+
+    /// Bring back what a deletion removed, where it was (D45). Deleted parent
+    /// folders come back with their files (§7.3); an empty folder comes back
+    /// as a new folder with the same name.
+    pub fn restore_deleted(&mut self, room: &str, node: &str) -> Result<()> {
+        let target = parse_node_id(node)?;
+        let r = self.room_mut(room)?;
+        require(r.state.role_of(&r.me), Role::Writer, "restore files")?;
+        let (_, _, files) =
+            Self::deletions(r).into_iter().find(|d| d.0 == target).ok_or_else(|| Error::msg("this item cannot be restored any more"))?;
+        let mut ops = Vec::new();
+        let mut adds = HashMap::new();
+        for (file, v) in &files {
+            let (copy, a) = Self::copy_version(r, v, vec![v.id])?;
+            adds.insert(ops.len(), a);
+            ops.push(Op::PutVersion { node: *file, version: copy });
+        }
+        if files.is_empty() {
+            let t = &r.tree.nodes[&target];
+            ops.push(Op::Mkdir { node: crypto::random(), parent: t.parent, name: t.name.clone() });
+        }
+        self.commit_ops(room, ops, adds)
+    }
+
+    /// Publish a `Purge` of `blobs`, minus those that live versions still use,
+    /// and delete them here (§8.5, D46).
+    fn purge(&mut self, room: &str, blobs: Vec<BlobId>) -> Result<()> {
+        let r = self.room_mut(room)?;
+        require(r.state.role_of(&r.me), Role::Admin, "delete files permanently")?;
+        let (live, complete) = r.referenced_blobs();
+        if !complete {
+            return Err(Error::msg("some files are not stored on this device yet; try again when it has synced"));
+        }
+        let mut blobs: Vec<BlobId> = blobs
+            .into_iter()
+            .filter(|b| !live.contains(b) && !matches!(r.state.blobs.get(b), None | Some((cohort_proto::chain::BlobState::Purged, _))))
+            .collect();
+        blobs.sort();
+        blobs.dedup();
+        if blobs.is_empty() {
+            return Ok(());
+        }
+        r.append(Kind::Purge, Public::Purge { blobs }, None)?;
+        r.collect_garbage();
+        Ok(())
+    }
+
+    /// Permanently delete an old version of a file (not current, not a
+    /// conflict) for everyone (D46).
+    pub fn purge_version(&mut self, room: &str, node: &str, version: &str) -> Result<()> {
+        let r = self.room(room)?;
+        let n = Self::file_node(r, node)?;
+        let v = Self::version_of(r, n, version)?;
+        if !v.deleted && !v.superseded {
+            return Err(Error::msg("only older versions can be deleted permanently; delete the file first"));
+        }
+        let blobs = r.version_blobs(&v.version).ok_or_else(|| Error::msg("this version is not stored on this device yet"))?;
+        self.purge(room, blobs)
+    }
+
+    /// Permanently delete everything a deletion removed (D46).
+    pub fn purge_deleted(&mut self, room: &str, node: &str) -> Result<()> {
+        let target = parse_node_id(node)?;
+        let r = self.room(room)?;
+        if !Self::deletions(r).iter().any(|d| d.0 == target) {
+            return Err(Error::msg("this item is not in the deleted items any more"));
+        }
+        // Every version of every file under it that is no longer alive.
+        let mut blobs = Vec::new();
+        for n in r.tree.nodes.values().filter(|n| !n.is_dir && !n.alive && r.tree.is_ancestor_or_self(&target, &n.id)) {
+            for v in n.versions.values() {
+                blobs.extend(r.version_blobs(&v.version).ok_or_else(|| Error::msg("some versions are not stored on this device yet"))?);
+            }
+        }
+        self.purge(room, blobs)
     }
 
     /// Plan an explicit decrypt of the given nodes (files or folders).

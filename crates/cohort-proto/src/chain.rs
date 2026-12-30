@@ -772,13 +772,8 @@ impl<'a> Ctx<'a> {
                 }
             };
             accepted.insert(*id, ok);
-            if ok {
-                match public {
-                    Public::Invite { invite_pk, expires_at, .. } => {
-                        invites.insert(*id, (invite_pk.clone(), *expires_at));
-                    }
-                    _ => {}
-                }
+            if let (true, Public::Invite { invite_pk, expires_at, .. }) = (ok, public) {
+                invites.insert(*id, (invite_pk.clone(), *expires_at));
             }
         }
         accepted

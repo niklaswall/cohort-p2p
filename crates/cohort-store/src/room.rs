@@ -407,16 +407,54 @@ impl Room {
         (req.len(), present, total_bytes, present_bytes)
     }
 
+    /// The chunks listed in a version's index blob, if it is stored here.
+    pub fn index_chunks(blob_dir: &Path, v: &tree::Version) -> Option<Vec<tree::ChunkRef>> {
+        let tree::Manifest::Index(id) = &v.manifest else { return None };
+        let b = std::fs::read(Self::blob_path(blob_dir, id)).ok()?;
+        blob::decrypt_index(&v.file_key, &v.id, id, &b).ok()
+    }
+
+    /// All blobs of a version: chunks, and the index blob with its chunks.
+    /// `None` if the version has an index that is not stored here.
+    pub fn version_blobs(&self, v: &tree::Version) -> Option<Vec<BlobId>> {
+        match &v.manifest {
+            tree::Manifest::Inline(c) => Some(c.iter().map(|c| c.blob_id).collect()),
+            tree::Manifest::Index(id) => {
+                let mut out: Vec<BlobId> = Self::index_chunks(&Self::blob_dir(&self.dir), v)?.iter().map(|c| c.blob_id).collect();
+                out.push(*id);
+                Some(out)
+            }
+        }
+    }
+
+    /// Whether every blob of a version is still retained (§8.5), so it can
+    /// be read or restored. An index that is not stored here counts as not.
+    pub fn version_retained(&self, v: &tree::Version, required: &HashMap<BlobId, u64>) -> bool {
+        self.version_blobs(v).is_some_and(|bs| bs.iter().all(|b| required.contains_key(b)))
+    }
+
+    /// Blobs referenced by current and conflict versions (see
+    /// [`Tree::referenced_blobs`]).
+    pub fn referenced_blobs(&self) -> (HashSet<BlobId>, bool) {
+        let blob_dir = Self::blob_dir(&self.dir);
+        self.tree.referenced_blobs(&|v| Self::index_chunks(&blob_dir, v))
+    }
+
     /// Delete local blobs that are no longer required (§8.5 GC). Returns count.
+    ///
+    /// Only blobs the chain announced are deleted: blobs that an import has
+    /// written but not committed yet are unknown to it. Blobs of live versions
+    /// stay unless they were purged.
     pub fn collect_garbage(&mut self) -> usize {
         let req = self.state.required_blobs(now_ms());
         let blob_dir = Self::blob_dir(&self.dir);
-        let stale: Vec<BlobId> = self.present.iter().filter(|id| !req.contains_key(*id)).copied().collect();
-        // Never delete blobs referenced by the live tree (e.g. not yet announced).
-        let referenced = self.tree.referenced_blobs();
+        let stale: Vec<BlobId> =
+            self.present.iter().filter(|id| self.state.blobs.contains_key(*id) && !req.contains_key(*id)).copied().collect();
+        let (referenced, _) = self.referenced_blobs();
         let mut n = 0;
         for id in stale {
-            if referenced.contains(&id) {
+            let purged = matches!(self.state.blobs.get(&id), Some((cohort_proto::chain::BlobState::Purged, _)));
+            if referenced.contains(&id) && !purged {
                 continue;
             }
             if std::fs::remove_file(Self::blob_path(&blob_dir, &id)).is_ok() {

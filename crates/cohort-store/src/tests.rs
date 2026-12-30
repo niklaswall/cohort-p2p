@@ -592,7 +592,7 @@ fn conflict_versions_can_be_read_and_resolved() {
     }
     let rows = e.list(&room, "root").unwrap();
     let (small, large) = (find(&rows, "a.txt").id.clone(), find(&rows, "big.bin").id.clone());
-    assert!(matches!(e.export_plan(&room, &[large.clone()]).unwrap().items[0].manifest, cohort_proto::tree::Manifest::Index(_)));
+    assert!(matches!(e.export_plan(&room, std::slice::from_ref(&large)).unwrap().items[0].manifest, cohort_proto::tree::Manifest::Index(_)));
 
     let mut big2 = big.clone();
     big2[..5].copy_from_slice(b"BIG 2");
@@ -601,7 +601,7 @@ fn conflict_versions_can_be_read_and_resolved() {
     let rows = e.list(&room, "root").unwrap();
     assert_eq!(find(&rows, "a.txt").conflicts, 1);
 
-    let vs = e.versions(&room, &small).unwrap();
+    let vs: Vec<_> = e.versions(&room, &small).unwrap().into_iter().filter(|v| v.state != "old").collect();
     assert_eq!(vs.iter().map(|v| v.state).collect::<Vec<_>>(), ["current", "conflict"]);
     assert!(vs.iter().all(|v| v.local && v.author_name.as_deref() == Some("Alice")));
     let read = |e: &Engine, node: &str, v: &str, out: &str| {
@@ -629,10 +629,11 @@ fn conflict_versions_can_be_read_and_resolved() {
 
     // Make the conflict version of the indexed file current.
     let vs = e.versions(&room, &large).unwrap();
+    assert_eq!(vs[1].state, "conflict");
     let wanted = read(&e, &large, &vs[1].id, "o5").1;
     e.make_current(&room, &large, &vs[1].id).unwrap();
     let vs = e.versions(&room, &large).unwrap();
-    assert_eq!(vs.len(), 1, "no conflict left");
+    assert!(vs.iter().all(|v| v.state != "conflict"), "no conflict left");
     assert_eq!(std::fs::read(&export(&e, &room, &large, &tmp.path().join("o6"))[0]).unwrap(), wanted);
     assert!(e.list(&room, "root").unwrap().iter().all(|r| r.local));
     // Making the only version current again publishes nothing.
@@ -767,4 +768,107 @@ fn open_invites_can_be_revoked() {
     let _ = alice.ingest_entries(&room, &[carol.pending_join_entry(&room).unwrap()]);
     assert_eq!(alice.rooms()[0].members, n);
     let _ = for_owner;
+}
+
+#[test]
+fn restore_old_versions_and_deleted_items_then_purge_and_collect() {
+    use crate::engine::RoomSettingsChange;
+    let tmp = tempfile::tempdir().unwrap();
+    let mut e = engine(&tmp.path().join("data"));
+    e.create_keystore("correct horse battery").unwrap();
+    let (room, _) = e.create_room("R", Some("Alice"), false).unwrap();
+    let id = crate::engine::parse_room_id(&room).unwrap();
+    let blob_files = |e: &mut Engine| walk(&e.room_mut_ref(&id).unwrap().dir.join("blobs")).len();
+    let rand = |seed: &str, n: usize| {
+        let mut v = vec![0u8; n];
+        blake3::Hasher::new().update(seed.as_bytes()).finalize_xof().fill(&mut v);
+        v
+    };
+    let read = |e: &Engine, node: &str, out: &str| std::fs::read(&export(e, &room, node, &tmp.path().join(out))[0]).unwrap();
+
+    // Old versions: an indexed file with two versions.
+    let src = tmp.path().join("big.bin");
+    std::fs::write(&src, rand("v1", 100_000)).unwrap();
+    import(&mut e, &room, "root", std::slice::from_ref(&src));
+    std::fs::write(&src, rand("v2", 100_000)).unwrap();
+    import(&mut e, &room, "root", std::slice::from_ref(&src));
+    let big = find(&e.list(&room, "root").unwrap(), "big.bin").id.clone();
+    let vs = e.versions(&room, &big).unwrap();
+    assert_eq!(vs.iter().map(|v| v.state).collect::<Vec<_>>(), ["current", "old"]);
+    e.make_current(&room, &big, &vs[1].id).unwrap();
+    assert_eq!(read(&e, &big, "o1"), rand("v1", 100_000), "the old version is back");
+    // v2 is old now; delete it permanently. Its chunks were dropped when it was
+    // superseded (they are in its index), and now they are purged and deleted.
+    let vs = e.versions(&room, &big).unwrap();
+    let v2 = vs.iter().find(|v| v.state == "old" && v.size == 100_000 && v.id != vs[0].id).cloned();
+    let before = blob_files(&mut e);
+    let v2 = v2.into_iter().find(|v| {
+        let p = e.export_version_plan(&room, &big, &v.id).unwrap();
+        run_export(&p, &tmp.path().join("o2"), &mut |_| {}, &AtomicBool::new(false)).map(|w| std::fs::read(&w[0]).unwrap() == rand("v2", 100_000)).unwrap()
+    }).unwrap();
+    e.purge_version(&room, &big, &v2.id).unwrap();
+    assert!(blob_files(&mut e) < before, "purged blobs are deleted here");
+    assert!(e.versions(&room, &big).unwrap().iter().all(|v| v.id != v2.id));
+    assert_eq!(read(&e, &big, "o3"), rand("v1", 100_000), "the current version is untouched");
+
+    // Deleted items: a folder with two files, one of them deleted on its own first.
+    let d = e.mkdir(&room, "root", "D").unwrap();
+    for name in ["a.txt", "b.txt"] {
+        let p = tmp.path().join(name);
+        std::fs::write(&p, name).unwrap();
+        import(&mut e, &room, &d, &[p]);
+    }
+    let a = find(&e.list(&room, &d).unwrap(), "a.txt").id.clone();
+    e.delete(&room, std::slice::from_ref(&a)).unwrap();
+    e.delete(&room, std::slice::from_ref(&d)).unwrap();
+    let rows = e.deleted_items(&room).unwrap();
+    assert_eq!(rows.iter().map(|r| (r.name.as_str(), r.files, r.folder.as_str())).collect::<Vec<_>>(), [("D", 1, "/"), ("a.txt", 1, "/D/")]);
+    assert_eq!(rows[0].deleted_by_name.as_deref(), Some("Alice"));
+    // Restoring a.txt brings its folder back, but b.txt stays deleted until D is restored.
+    e.restore_deleted(&room, &a).unwrap();
+    assert_eq!(e.list(&room, &d).unwrap().iter().map(|r| r.name.as_str()).collect::<Vec<_>>(), ["a.txt"]);
+    assert_eq!(e.deleted_items(&room).unwrap().iter().map(|r| r.name.as_str()).collect::<Vec<_>>(), ["D"]);
+    e.restore_deleted(&room, &d).unwrap();
+    let mut names: Vec<String> = e.list(&room, &d).unwrap().into_iter().map(|r| r.name).collect();
+    names.sort();
+    assert_eq!(names, ["a.txt", "b.txt"]);
+    assert_eq!(read(&e, &find(&e.list(&room, &d).unwrap(), "b.txt").id, "o4"), b"b.txt");
+    assert!(e.deleted_items(&room).unwrap().is_empty(), "{:?}", e.deleted_items(&room).unwrap());
+
+    // An empty folder comes back as a folder of the same name.
+    let empty = e.mkdir(&room, "root", "Empty").unwrap();
+    e.delete(&room, std::slice::from_ref(&empty)).unwrap();
+    e.restore_deleted(&room, &empty).unwrap();
+    assert!(e.list(&room, "root").unwrap().iter().any(|r| r.name == "Empty" && r.is_dir));
+
+    // Delete permanently: gone from the list and from disk.
+    e.delete(&room, std::slice::from_ref(&d)).unwrap();
+    let before = blob_files(&mut e);
+    e.purge_deleted(&room, &d).unwrap();
+    assert!(e.deleted_items(&room).unwrap().is_empty());
+    assert!(blob_files(&mut e) < before);
+
+    // GC never deletes blobs of an import that is not committed yet.
+    std::fs::write(&src, rand("v3", 50_000)).unwrap();
+    let target = e.import_target(&room, "root").unwrap();
+    let prepared = prepare_import(&target, std::slice::from_ref(&src), &mut |_| {}, &AtomicBool::new(false)).unwrap();
+    e.update_room_settings(&room, &RoomSettingsChange { retention_days: Some(0), ..Default::default() }).unwrap();
+    e.collect_garbage();
+    e.commit_import(&room, "root", prepared).unwrap();
+    assert_eq!(read(&e, &big, "o5"), rand("v3", 50_000));
+    // With no retention, superseded versions are gone after GC, chunks of indexed files included.
+    e.collect_garbage();
+    assert!(e.versions(&room, &big).unwrap().iter().all(|v| v.state != "old"));
+    let id = crate::engine::parse_room_id(&room).unwrap();
+    let r = e.room_mut_ref(&id).unwrap();
+    let required = r.state.required_blobs(crate::fsutil::now_ms());
+    let on_disk = walk(&r.dir.join("blobs")).len();
+    assert_eq!(on_disk, required.len(), "only required blobs are left");
+    let mut live = std::collections::HashSet::new();
+    for n in r.tree.nodes.values().filter(|n| !n.is_dir && n.alive) {
+        for v in n.current().into_iter().chain(n.conflicts()) {
+            live.extend(r.version_blobs(&v.version).unwrap());
+        }
+    }
+    assert_eq!(required.len(), live.len(), "chunks of superseded indexed versions were dropped too");
 }

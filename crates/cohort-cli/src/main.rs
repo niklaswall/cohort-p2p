@@ -391,9 +391,18 @@ fn run(e: Engine, mut a: Args) {
         }
         let start = Instant::now();
         let mut last = Instant::now() - Duration::from_secs(every);
+        let mut last_gc: Option<Instant> = None;
         loop {
             if for_secs.is_some_and(|s| start.elapsed() >= Duration::from_secs(s)) {
                 break;
+            }
+            // Delete blobs that are no longer retained (§8.5), at start and every 6 h.
+            if last_gc.is_none_or(|t| t.elapsed() >= Duration::from_secs(6 * 3600)) {
+                last_gc = Some(Instant::now());
+                let n = engine.lock().unwrap().collect_garbage();
+                if n > 0 {
+                    println!("[{:>5}s] deleted {n} blob(s) that are no longer retained", start.elapsed().as_secs());
+                }
             }
             if let Some(name) = &mkdir {
                 if let Some((room, _)) = nodes.iter().find(|(_, n)| n.status().peers > 0) {

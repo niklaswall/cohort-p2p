@@ -1,7 +1,7 @@
 // Cohort desktop client: Tauri commands around `cohort_store::Engine`.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-use cohort_store::engine::{DirNode, FileRow, InviteInfo, InviteRow, MemberChange, MemberRow, RoomSettingsChange, RoomSettingsInfo, RoomStatus, RoomSummary, SearchHit, VersionRow};
+use cohort_store::engine::{DeletedRow, DirNode, FileRow, InviteInfo, InviteRow, MemberChange, MemberRow, RoomSettingsChange, RoomSettingsInfo, RoomStatus, RoomSummary, SearchHit, VersionRow};
 use cohort_store::files::{prepare_import, run_export, Progress};
 use cohort_store::{Engine, Role};
 use serde::Serialize;
@@ -551,6 +551,32 @@ fn save_version_as_file(app: AppHandle, state: State<AppState>, room: String, no
 }
 
 #[tauri::command]
+fn deleted_items(state: State<AppState>, room: String) -> CmdResult<Vec<DeletedRow>> {
+    state.engine.lock().unwrap().deleted_items(&room).map_err(err)
+}
+
+#[tauri::command]
+fn restore_deleted(app: AppHandle, state: State<AppState>, room: String, node: String) -> CmdResult<()> {
+    state.engine.lock().unwrap().restore_deleted(&room, &node).map_err(err)?;
+    let _ = app.emit("room-changed", &room);
+    Ok(())
+}
+
+#[tauri::command]
+fn purge_deleted(app: AppHandle, state: State<AppState>, room: String, node: String) -> CmdResult<()> {
+    state.engine.lock().unwrap().purge_deleted(&room, &node).map_err(err)?;
+    let _ = app.emit("room-changed", &room);
+    Ok(())
+}
+
+#[tauri::command]
+fn purge_version(app: AppHandle, state: State<AppState>, room: String, node: String, version: String) -> CmdResult<()> {
+    state.engine.lock().unwrap().purge_version(&room, &node, &version).map_err(err)?;
+    let _ = app.emit("room-changed", &room);
+    Ok(())
+}
+
+#[tauri::command]
 fn list_ops(state: State<AppState>) -> Vec<OpInfo> {
     state.ops.snapshot()
 }
@@ -775,8 +801,17 @@ fn main() {
             opened::watch(handle.clone(), watch_opened);
             tauri::async_runtime::spawn(async move {
                 let mut last: HashMap<String, (usize, Vec<[u8; 32]>, bool)> = HashMap::new();
+                // Delete blobs that are no longer retained (§8.5): after each unlock, then every 6 h.
+                let mut last_gc: Option<std::time::Instant> = None;
                 loop {
                     tokio::time::sleep(Duration::from_secs(1)).await;
+                    if !watch_engine.lock().unwrap().is_unlocked() {
+                        last_gc = None;
+                    } else if last_gc.is_none_or(|t| t.elapsed() >= Duration::from_secs(6 * 3600)) {
+                        last_gc = Some(std::time::Instant::now());
+                        let e = watch_engine.clone();
+                        tauri::async_runtime::spawn_blocking(move || e.lock().unwrap().collect_garbage());
+                    }
                     let rooms: Vec<String> = watch_net.lock().unwrap().keys().cloned().collect();
                     for room in rooms {
                         let snapshot = {
@@ -816,6 +851,10 @@ fn main() {
             list_versions,
             make_current,
             save_version_as_file,
+            deleted_items,
+            restore_deleted,
+            purge_deleted,
+            purge_version,
             list_ops,
             cancel_op,
             create_invite,
