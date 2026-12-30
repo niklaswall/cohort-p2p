@@ -26,6 +26,7 @@ usage: cohort --data DIR [--fast-kdf] COMMAND
       --port P         ROOM's UDP and TCP port (auto: derived from the room)
       --https-port P   ROOM's port for WebSocket over TLS (off: disable it)
   join FILE WORDS [--name YOU]      accept an invite
+  rename-room ROOM NAME             rename a room for all members (owners only)
   delete-room ROOM --yes            delete a room's keys and data from this device
                                     (stop `run` first; members are not told)
   ls ROOM                           list the root folder
@@ -183,6 +184,10 @@ fn main() {
             let bytes = std::fs::read(&file).unwrap_or_else(|err| die(err));
             let id = e.accept_invite(&bytes, &words, you.as_deref()).unwrap_or_else(|err| die(err));
             println!("{id} (pending until a member is reached: run `cohort run`)");
+        }
+        "rename-room" => {
+            let room = room_id(&e, &a.pos("room"));
+            e.rename_room(&room, &a.pos("new name")).unwrap_or_else(|err| die(err));
         }
         "delete-room" => {
             let yes = a.flag("--yes");

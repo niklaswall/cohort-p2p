@@ -91,6 +91,7 @@ export const api = {
     invoke<string>("accept_invite", { path, words, displayName }),
   forgetPending: (room: string) => invoke<void>("forget_pending", { room }),
   deleteRoom: (room: string) => invoke<void>("delete_room", { room }),
+  renameRoom: (room: string, name: string) => invoke<void>("rename_room", { room, name }),
   netStatus: () => invoke<NetInfo[]>("net_status"),
   dial: (room: string, addr: string) => invoke<void>("dial", { room, addr }),
   getNetSettings: () => invoke<NetSettings>("get_net_settings"),

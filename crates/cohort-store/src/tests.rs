@@ -496,3 +496,41 @@ fn an_opened_file_can_be_read_only() {
     drop(o);
     assert!(!path.exists());
 }
+
+#[test]
+fn owner_renames_a_room_for_all_members() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut alice = engine(&tmp.path().join("a"));
+    alice.create_keystore("alice passphrase").unwrap();
+    let (room, _) = alice.create_room("Old name", None, false).unwrap();
+    let inv = alice.create_invite(&room, Role::Admin, None, None, Vec::new()).unwrap();
+    let mut bob = engine(&tmp.path().join("b"));
+    bob.create_keystore("bob passphrase!").unwrap();
+    bob.accept_invite(&inv.bytes, &inv.words, None).unwrap();
+    alice.ingest_entries(&room, &[bob.pending_join_entry(&room).unwrap()]).unwrap();
+    bob.ingest_entries(&room, &alice.export_entries(&room).unwrap()).unwrap();
+    assert_eq!(bob.rooms()[0].name, "Old name");
+
+    // Only an owner may rename; an admin is refused and nothing is published.
+    let before = bob.export_entries(&room).unwrap().len();
+    assert!(bob.rename_room(&room, "Bob's name").is_err());
+    assert_eq!(bob.export_entries(&room).unwrap().len(), before);
+
+    assert!(alice.rename_room(&room, "  ").is_err());
+    assert!(alice.rename_room(&room, "a\nb").is_err());
+    let id = crate::engine::parse_room_id(&room).unwrap();
+    let params = alice.room_mut_ref(&id).unwrap().state.params.clone();
+    alice.rename_room(&room, "  New name ").unwrap();
+    assert_eq!(alice.rooms()[0].name, "New name");
+    assert_eq!(alice.room_mut_ref(&id).unwrap().state.params, params, "renaming keeps the parameters");
+    let n = alice.export_entries(&room).unwrap().len();
+    alice.rename_room(&room, "New name").unwrap();
+    assert_eq!(alice.export_entries(&room).unwrap().len(), n, "same name: nothing published");
+
+    bob.ingest_entries(&room, &alice.export_entries(&room).unwrap()).unwrap();
+    assert_eq!(bob.rooms()[0].name, "New name");
+    let inv2 = alice.create_invite(&room, Role::Reader, None, None, Vec::new()).unwrap();
+    let mut carol = engine(&tmp.path().join("c"));
+    carol.create_keystore("carol passphrase").unwrap();
+    assert_eq!(carol.inspect_invite(&inv2.bytes, &inv2.words).unwrap().room_name.as_deref(), Some("New name"));
+}

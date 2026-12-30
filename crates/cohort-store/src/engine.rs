@@ -905,6 +905,23 @@ impl Engine {
         Ok(id_hex(&p.room_id))
     }
 
+    /// Rename a room for all its members (owner only). Publishes a
+    /// `RoomSettings` entry that keeps the current parameters (§6.10).
+    pub fn rename_room(&mut self, room: &str, name: &str) -> Result<()> {
+        let name = name.trim().nfc().collect::<String>();
+        if !entry::valid_room_name(&name) {
+            return Err(Error::msg("room name must be 1–255 bytes, without control characters"));
+        }
+        let r = self.room_mut(room)?;
+        require(r.state.role_of(&r.me), Role::Owner, "rename the room")?;
+        if r.name == name {
+            return Ok(());
+        }
+        let params = r.state.params.clone();
+        r.append(Kind::RoomSettings, Public::RoomSettings(params), Some(entry::room_info_to_value(Some(&name), None)))?;
+        Ok(())
+    }
+
     /// Remove local data of a room the user no longer wants on this device.
     /// This does not leave the room on the chain.
     ///

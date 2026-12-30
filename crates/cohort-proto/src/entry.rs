@@ -556,7 +556,16 @@ impl GenesisPrivate {
     }
 }
 
-/// Room name/description in a `RoomSettings` private body.
+/// Room name/description in a `RoomSettings` private body. An absent field
+/// keeps the previous value (§6.10).
+pub fn room_info_to_value(name: Option<&str>, description: Option<&str>) -> Value {
+    MapBuilder::new().opt(0, name.map(t)).opt(1, description.map(t)).build()
+}
+/// A room name is 1–255 bytes of NFC text without control characters (§6.10).
+pub fn valid_room_name(s: &str) -> bool {
+    use unicode_normalization::UnicodeNormalization;
+    !s.is_empty() && s.len() <= 255 && !s.chars().any(char::is_control) && s.nfc().eq(s.chars())
+}
 pub fn room_info_from_value(v: &Value) -> Result<(Option<String>, Option<String>)> {
     let m = MapView::new(v, &[0, 1])?;
     Ok((m.opt_text(0)?, m.opt_text(1)?))

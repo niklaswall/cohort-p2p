@@ -278,7 +278,9 @@ impl Room {
             if let Some(ck) = self.content_key(&e.header.epoch_id) {
                 if let Ok(Some(v)) = e.open_private(&ck) {
                     if let Ok((Some(n), _)) = entry::room_info_from_value(&v) {
-                        name = Some(n);
+                        if entry::valid_room_name(&n) {
+                            name = Some(n);
+                        }
                     }
                 }
             }

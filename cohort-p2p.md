@@ -4,7 +4,7 @@
 |----------|------------------------------|
 | Protocol | `cohort/1`                   |
 | Status   | **Draft 0.10** — not frozen  |
-| Updated  | 2026-12-28                   |
+| Updated  | 2026-12-30                   |
 
 > The words MUST, MUST NOT, SHOULD, SHOULD NOT, and MAY are used as in RFC 2119.
 > Sections marked **[OPEN]** have unresolved design questions (see CLAUDE.md → Open Questions).
@@ -397,6 +397,15 @@ A member publishes their own display name and device name with a `Profile` entry
 - A new member's client SHOULD publish a `Profile` automatically once the first `KeyShare` gives it the content key (§9.7). Its `Join` cannot carry a name (§9.4).
 - Names are self-claimed and not unique. Clients MUST NOT use them for authorization. They SHOULD show a short `member_id` prefix next to a name and flag names that several members use.
 - Clients MUST NOT fill in the device name without the user's consent (for example, from the host name).
+
+### 6.10 Room settings
+
+An owner changes the room's parameters, name, or description with a `RoomSettings` entry. The public body is a complete `room-params`; the optional private box holds `room-info-private`, encrypted under the author's current epoch.
+
+- Parameters: the latest accepted `RoomSettings` in total order replaces all parameters. An entry that only renames the room therefore repeats the current parameters.
+- Name and description: the latest accepted `RoomSettings` in total order that sets a field wins. An absent field (or an absent private box) keeps the previous value, which starts from `genesis-private`.
+- The room name is 1–255 bytes of NFC text with no control characters. Readers ignore a name that violates this.
+- Replicas cannot read the name. Clients without the content key show a placeholder (for example a short room ID prefix).
 
 ---
 

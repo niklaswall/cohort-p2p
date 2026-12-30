@@ -607,6 +607,13 @@ fn set_display_name(state: State<AppState>, room: String, name: String) -> CmdRe
 }
 
 #[tauri::command]
+fn rename_room(app: AppHandle, state: State<AppState>, room: String, name: String) -> CmdResult<()> {
+    state.engine.lock().unwrap().rename_room(&room, &name).map_err(err)?;
+    let _ = app.emit("room-changed", &room);
+    Ok(())
+}
+
+#[tauri::command]
 fn forget_pending(state: State<AppState>, room: String) -> CmdResult<()> {
     if let Some(n) = state.net.lock().unwrap().remove(&room) {
         n.shutdown();
@@ -713,6 +720,7 @@ fn main() {
             accept_invite,
             forget_pending,
             delete_room,
+            rename_room,
             list_members,
             set_display_name,
             net_status,
