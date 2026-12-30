@@ -44,6 +44,11 @@ export interface MemberRow {
   status: "active" | "removed" | "left"; is_me: boolean; recovery: boolean;
   can_remove: boolean; assignable_roles: string[]; stale_key: boolean; equivocated: boolean;
 }
+/** An invite that can still be used (§9). */
+export interface InviteRow {
+  id: string; role: string; label: string | null; created: number; expires_at: number;
+  created_by: string; created_by_name: string | null; can_revoke: boolean;
+}
 /** After a membership change: whether keys should be rotated (D47). */
 export interface MemberChange { rekey_needed: boolean; can_rekey: boolean }
 
@@ -121,6 +126,8 @@ export const api = {
   setRoomPorts: (room: string, ports: RoomPorts) => invoke<void>("set_room_ports", { room, ports }),
   listMembers: (room: string) => invoke<MemberRow[]>("list_members", { room }),
   setDisplayName: (room: string, name: string) => invoke<void>("set_display_name", { room, name }),
+  listInvites: (room: string) => invoke<InviteRow[]>("list_invites", { room }),
+  revokeInvite: (room: string, invite: string) => invoke<void>("revoke_invite", { room, invite }),
   removeMember: (room: string, member: string) => invoke<MemberChange>("remove_member", { room, member }),
   setMemberRole: (room: string, member: string, role: string) => invoke<MemberChange>("set_member_role", { room, member, role }),
   rekey: (room: string, historyLink: boolean) => invoke<void>("rekey", { room, historyLink }),

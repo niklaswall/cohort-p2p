@@ -269,6 +269,68 @@ fn revoked_invite_cannot_be_used() {
 }
 
 #[test]
+fn invite_revoke_needs_the_rights_to_create_the_invite() {
+    // D49: admins revoke invites up to writer, owners any; the invite must be in the revoke's causal past.
+    let o = Who::new();
+    let a = Who::new();
+    let w = Who::new();
+    let mut t = T::genesis(&o, None);
+    let ia = t.invite(&o, Role::Admin, None);
+    let ja = t.join(&a, ia, None);
+    let iw = t.invite(&o, Role::Writer, None);
+    t.join(&w, iw, None);
+    let to_writer = t.invite(&o, Role::Writer, None);
+    let to_owner = t.invite(&o, Role::Owner, None);
+    let to_reader = t.invite(&o, Role::Reader, None);
+    let admin_ok = t.add(&a, Public::InviteRevoke { invite: to_writer }, None);
+    let admin_owner = t.add(&a, Public::InviteRevoke { invite: to_owner }, None);
+    let by_writer = t.add(&w, Public::InviteRevoke { invite: to_reader }, None);
+    let owner_ok = t.add(&o, Public::InviteRevoke { invite: to_owner }, None);
+    let not_invite = t.add(&o, Public::InviteRevoke { invite: ja }, None);
+    let s = t.state();
+    assert!(s.accepted.contains(&admin_ok));
+    assert!(s.rejected.contains(&admin_owner));
+    assert!(s.rejected.contains(&by_writer));
+    assert!(s.accepted.contains(&owner_ok));
+    assert!(s.rejected.contains(&not_invite));
+    // An invite the revoker had not seen (concurrent) cannot be revoked by that entry.
+    let before = t.dag.heads();
+    let late = t.invite(&a, Role::Reader, None);
+    let blind = t.add(&o, Public::InviteRevoke { invite: late }, Some(before));
+    assert!(t.state().rejected.contains(&blind));
+}
+
+#[test]
+fn revoke_cancels_concurrent_joins_wherever_they_sort() {
+    // §9.5 (D49): real Joins have the invite as their only parent, so they sort
+    // before a later revoke; the revoke still cancels them unless it saw them.
+    let o = Who::new();
+    let x = Who::new();
+    let y = Who::new();
+    let mut t = T::genesis(&o, None);
+    let i1 = t.invite(&o, Role::Writer, None);
+    let i2 = t.invite(&o, Role::Writer, None);
+    t.content(&o, None); // the revoke ends up deeper than the joins
+    // Y joins with i2 and the owner sees it before revoking i2: Y stays.
+    let jy = t.join(&y, i2, Some(vec![i2]));
+    let after_y = t.dag.heads();
+    let r2 = t.add(&o, Public::InviteRevoke { invite: i2 }, Some(after_y));
+    // X joins with i1 concurrently with its revoke: X is cancelled, and so is what X writes.
+    let jx = t.join(&x, i1, Some(vec![i1]));
+    let accepted_before = t.state().accepted.contains(&jx);
+    let r1 = t.add(&o, Public::InviteRevoke { invite: i1 }, Some(vec![r2]));
+    let cx = t.content(&x, Some(vec![jx]));
+    let s = t.state();
+    assert!(accepted_before, "the join counted until the revoke arrived");
+    assert!(t.dag.depth(&jx) < t.dag.depth(&r1), "the join sorts first");
+    assert!(s.accepted.contains(&r1) && s.accepted.contains(&r2));
+    assert!(s.rejected.contains(&jx) && s.rejected.contains(&cx));
+    assert!(s.accepted.contains(&jy));
+    assert_eq!(s.role_of(&y.id()), Some(Role::Writer));
+    assert_eq!(s.role_of(&x.id()), None);
+}
+
+#[test]
 fn structural_rejections() {
     let o = Who::new();
     let x = Who::new();

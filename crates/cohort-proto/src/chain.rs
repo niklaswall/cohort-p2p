@@ -484,6 +484,8 @@ struct Ctx<'a> {
     manc: HashMap<EntryId, Bits>,
     /// Valid reductions: id -> (kind, full causal past).
     reductions: HashMap<EntryId, (RedKind, HashSet<EntryId>)>,
+    /// Valid invite revocations: id -> (invite, full causal past) (§9.5, D49).
+    revokes: HashMap<EntryId, (EntryId, HashSet<EntryId>)>,
     /// RoleChanges that are grants (not reductions), by L(anc) classification.
     grants: HashSet<EntryId>,
     /// RoleChange / Remove / Leave entries found invalid as reductions.
@@ -548,6 +550,7 @@ impl<'a> Ctx<'a> {
             mem_idx,
             manc,
             reductions: HashMap::new(),
+            revokes: HashMap::new(),
             grants: HashSet::new(),
             invalid_reductions: HashSet::new(),
             key_conflicts,
@@ -558,13 +561,14 @@ impl<'a> Ctx<'a> {
         &self.dag.entries[id].header
     }
 
-    /// Step 1: decide validity of every potential reduction, in total order.
-    /// Each is judged in L(anc(R)), which only depends on earlier reductions.
+    /// Step 1: decide validity of every potential reduction and invite
+    /// revocation, in total order. Each is judged in L(anc(R)), which only
+    /// depends on earlier ones.
     fn classify_reductions(&mut self) {
         let candidates: Vec<EntryId> = self
             .mem
             .iter()
-            .filter(|id| matches!(self.dag.meta[*id].kind, Kind::Remove | Kind::Leave | Kind::RoleChange))
+            .filter(|id| matches!(self.dag.meta[*id].kind, Kind::Remove | Kind::Leave | Kind::RoleChange | Kind::InviteRevoke))
             .copied()
             .collect();
         for r in candidates {
@@ -573,6 +577,17 @@ impl<'a> Ctx<'a> {
             let members = self.replay(accepted.iter().filter(|(id, ok)| **ok && anc.contains(*id)).map(|(id, _)| *id));
             let h = self.header(&r);
             let author_role = active_role(&members, &h.author);
+            // A revoke needs the rights to create the invite, which must be in
+            // its causal past and accepted there (D49).
+            if let Some(Public::InviteRevoke { invite }) = self.publics.get(&r) {
+                let ok = accepted.get(invite) == Some(&true)
+                    && matches!((self.publics.get(invite), author_role), (Some(Public::Invite { role: granted, .. }), Some(ar))
+                        if ar >= Role::Admin && (*granted <= Role::Writer || ar == Role::Owner));
+                if ok {
+                    self.revokes.insert(r, (*invite, anc));
+                }
+                continue;
+            }
             let red = match (&self.publics.get(&r), author_role) {
                 (Some(Public::Leave), Some(_)) => Some(RedKind::Leave(h.author)),
                 (Some(Public::Remove { target }), Some(ar)) => {
@@ -702,7 +717,6 @@ impl<'a> Ctx<'a> {
     fn evaluate_membership(&self, scope: Option<&HashSet<EntryId>>) -> HashMap<EntryId, bool> {
         let mut accepted: HashMap<EntryId, bool> = HashMap::new();
         let mut invites: HashMap<EntryId, (Vec<u8>, u64)> = HashMap::new();
-        let mut revoked: HashSet<EntryId> = HashSet::new();
         let mut consumed: HashSet<EntryId> = HashSet::new();
         for id in &self.mem {
             if scope.is_some_and(|s| !s.contains(id)) {
@@ -720,10 +734,14 @@ impl<'a> Ctx<'a> {
                     let _ = (target, role);
                     self.reductions.contains_key(id)
                 }
+                Public::InviteRevoke { .. } => self.revokes.contains_key(id),
                 Public::Join { invite, keys, invite_sig } => {
-                    let valid_invite = accepted.get(invite) == Some(&true)
-                        && self.manc[id].get(self.mem_idx[invite])
-                        && !revoked.contains(invite);
+                    // A valid revoke cancels every Join of its invite that the
+                    // revoker had not seen, wherever it sorts (§9.5, D49).
+                    let revoked = self.revokes.iter().any(|(r, (i, ranc))| {
+                        i == invite && !ranc.contains(id) && scope.is_none_or(|s| s.contains(r))
+                    });
+                    let valid_invite = accepted.get(invite) == Some(&true) && self.manc[id].get(self.mem_idx[invite]) && !revoked;
                     match invites.get(invite) {
                         Some((pk, expires)) if valid_invite && h.time <= *expires => {
                             let msg = entry::invite_accept_msg(&self.room_id, invite, keys);
@@ -741,7 +759,6 @@ impl<'a> Ctx<'a> {
                     match (public, role) {
                         (_, None) => false,
                         (Public::Invite { role: granted, .. }, Some(r)) => r >= Role::Admin && (*granted <= Role::Writer || r == Role::Owner),
-                        (Public::InviteRevoke { .. }, Some(r)) => r >= Role::Admin,
                         (Public::KeyUpdate { .. }, Some(_)) => true,
                         (Public::RoleChange { target, role: new }, Some(r)) => {
                             // A grant: raising or keeping a role.
@@ -759,9 +776,6 @@ impl<'a> Ctx<'a> {
                 match public {
                     Public::Invite { invite_pk, expires_at, .. } => {
                         invites.insert(*id, (invite_pk.clone(), *expires_at));
-                    }
-                    Public::InviteRevoke { invite } => {
-                        revoked.insert(*invite);
                     }
                     _ => {}
                 }

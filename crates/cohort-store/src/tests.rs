@@ -737,3 +737,34 @@ fn remove_rekey_role_change_and_leave() {
     assert_eq!(row(&alice, &dave_id).status, "left");
     assert!(row(&alice, &dave_id).stale_key);
 }
+
+#[test]
+fn open_invites_can_be_revoked() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut alice = engine(&tmp.path().join("a"));
+    alice.create_keystore("alice passphrase").unwrap();
+    let (room, _) = alice.create_room("R", Some("Alice"), false).unwrap();
+    let mut bob = join_room(&mut alice, &room, Role::Admin, &tmp.path().join("b"), "Bob");
+    let for_writer = alice.create_invite(&room, Role::Writer, Some("for Carol"), None, Vec::new()).unwrap();
+    let for_owner = alice.create_invite(&room, Role::Owner, Some("for Olga"), None, Vec::new()).unwrap();
+    sync(&mut alice, &mut bob, &room);
+
+    let open = bob.open_invites(&room).unwrap();
+    assert_eq!(open.iter().map(|i| (i.label.as_deref(), i.role.as_str(), i.can_revoke)).collect::<Vec<_>>(),
+        [(Some("for Olga"), "owner", false), (Some("for Carol"), "writer", true)], "used invites are not listed");
+    assert_eq!(open[0].created_by_name.as_deref(), Some("Alice"));
+    assert!(bob.revoke_invite(&room, &open[0].id).is_err(), "an admin cannot revoke an owner invite");
+    bob.revoke_invite(&room, &open[1].id).unwrap();
+    assert_eq!(bob.open_invites(&room).unwrap().len(), 1);
+    assert!(bob.revoke_invite(&room, &open[1].id).is_err(), "already revoked");
+
+    // The revoked invite no longer lets anyone in.
+    sync(&mut alice, &mut bob, &room);
+    let mut carol = engine(&tmp.path().join("c"));
+    carol.create_keystore("carol passphrase").unwrap();
+    carol.accept_invite(&for_writer.bytes, &for_writer.words, None).unwrap();
+    let n = alice.rooms()[0].members;
+    let _ = alice.ingest_entries(&room, &[carol.pending_join_entry(&room).unwrap()]);
+    assert_eq!(alice.rooms()[0].members, n);
+    let _ = for_owner;
+}

@@ -3,7 +3,7 @@
 | Field    | Value                        |
 |----------|------------------------------|
 | Protocol | `cohort/1`                   |
-| Status   | **Draft 0.10** — not frozen  |
+| Status   | **Draft 0.11** — not frozen  |
 | Updated  | 2026-12-30                   |
 
 > The words MUST, MUST NOT, SHOULD, SHOULD NOT, and MAY are used as in RFC 2119.
@@ -169,6 +169,8 @@ Roles are ordered: `replica < reader < writer < admin < owner`.
 | `Content` entries (tree operations) | | | ✓ | ✓ | ✓ |
 | `Invite` granting role ≤ writer | | | | ✓ | ✓ |
 | `Invite` granting admin or owner | | | | | ✓ |
+| `InviteRevoke` of an invite granting role ≤ writer (§9.5) | | | | ✓ | ✓ |
+| `InviteRevoke` of an invite granting admin or owner | | | | | ✓ |
 | `Remove` / `RoleChange` of members with role < own role | | | | ✓ | ✓ |
 | `Remove` / `RoleChange` of owners | | | | | ✓ |
 | `Rekey` | | | | ✓ | ✓ |
@@ -334,7 +336,7 @@ Definitions: `anc(E)` is the set of `E`'s ancestors (its causal past). Two entri
 
 **Monotonicity.** Reduction validity never changes. New entries can only add valid reductions, and so caps. A rejected entry is never accepted later. An accepted entry can become rejected only when a valid reduction concurrent with it (or with a grant it depends on) arrives, which is exactly the backdating case.
 
-Everything that is not authorization (file-tree merges, which `Join` consumes an invite, the current epoch, room settings) is computed by replaying accepted entries in total order (§6.5).
+Everything that is not authorization (file-tree merges, which `Join` consumes an invite, the current epoch, room settings) is computed by replaying accepted entries in total order (§6.5). `InviteRevoke`s are judged together with the reductions, in total order, each in its own causal past (§9.5).
 
 Implementations can compute causal roles efficiently: membership entries are rare, so it is enough to know which membership entries are ancestors of a given entry (for example with per-entry reachability indexes).
 
@@ -625,7 +627,9 @@ Join.public = {
 A `Join` is accepted if all of the following hold:
 1. The referenced `Invite` is accepted and is in the `Join`'s causal past.
 2. `invite_sig` verifies under `invite_pk`.
-3. The invite is not revoked (`InviteRevoke` earlier in total order) and not already **consumed**. The first accepted `Join` in total order consumes the invite. Later `Join`s referencing it are rejected, and clients MUST alert admins because this indicates a leaked invite.
+3. The invite is not revoked and not already **consumed**. The first accepted `Join` in total order consumes the invite. Later `Join`s referencing it are rejected, and clients MUST alert admins because this indicates a leaked invite.
+
+**Revocation (Draft 0.11, D49).** An `InviteRevoke` is judged in its own causal past, like a reduction (§6.4 rule 1): it is valid if the revoked `Invite` is in that past and accepted there, and the author has the role needed to create that invite (§5.1). A valid revoke rejects every `Join` of its invite that is **not** in the revoke's causal past, wherever the `Join` sorts. (A `Join`'s only parent is its invite, so it nearly always sorts before a later revoke; a total-order rule would let it through.) A revoke whose author had already seen a `Join` leaves that member alone. A `Join` concurrent with a revoke is cancelled, which fails closed like the caps of §6.6, and so is everything that depends on it. Responders that know a valid revoke refuse a `Join` of that invite (§10.3). Drafts up to 0.10 used the total-order rule and let any admin revoke any invite.
 4. `Join.time ≤ expires_at`. The default lifetime is **30 days** from creation, and the inviter may choose a shorter or longer one. This check is best effort, since `time` is author-claimed. Honest peers additionally refuse to *relay* joins they receive after `expires_at` by their own clock.
 
 The new member's role is the invite's role.

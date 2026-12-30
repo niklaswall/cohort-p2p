@@ -1,7 +1,7 @@
 // Cohort desktop client: Tauri commands around `cohort_store::Engine`.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-use cohort_store::engine::{DirNode, FileRow, InviteInfo, MemberChange, MemberRow, RoomSettingsChange, RoomSettingsInfo, RoomStatus, RoomSummary, SearchHit, VersionRow};
+use cohort_store::engine::{DirNode, FileRow, InviteInfo, InviteRow, MemberChange, MemberRow, RoomSettingsChange, RoomSettingsInfo, RoomStatus, RoomSummary, SearchHit, VersionRow};
 use cohort_store::files::{prepare_import, run_export, Progress};
 use cohort_store::{Engine, Role};
 use serde::Serialize;
@@ -662,6 +662,18 @@ fn parse_role(role: &str) -> CmdResult<Role> {
 }
 
 #[tauri::command]
+fn list_invites(state: State<AppState>, room: String) -> CmdResult<Vec<InviteRow>> {
+    state.engine.lock().unwrap().open_invites(&room).map_err(err)
+}
+
+#[tauri::command]
+fn revoke_invite(app: AppHandle, state: State<AppState>, room: String, invite: String) -> CmdResult<()> {
+    state.engine.lock().unwrap().revoke_invite(&room, &invite).map_err(err)?;
+    let _ = app.emit("room-changed", &room);
+    Ok(())
+}
+
+#[tauri::command]
 fn remove_member(app: AppHandle, state: State<AppState>, room: String, member: String) -> CmdResult<MemberChange> {
     let c = state.engine.lock().unwrap().remove_member(&room, &member).map_err(err)?;
     let _ = app.emit("room-changed", &room);
@@ -813,6 +825,8 @@ fn main() {
             delete_room,
             room_settings,
             update_room_settings,
+            list_invites,
+            revoke_invite,
             remove_member,
             set_member_role,
             rekey,

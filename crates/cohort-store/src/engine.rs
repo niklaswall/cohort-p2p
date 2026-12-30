@@ -135,6 +135,20 @@ pub struct MemberRow {
     pub equivocated: bool,
 }
 
+/// An invite that has not been used, revoked, or expired yet (§9).
+#[derive(Serialize, Clone, Debug)]
+pub struct InviteRow {
+    pub id: String,
+    pub role: String,
+    pub label: Option<String>,
+    pub created: u64,
+    pub expires_at: u64,
+    pub created_by: String,
+    pub created_by_name: Option<String>,
+    /// We may revoke it (D49: the rights needed to create it).
+    pub can_revoke: bool,
+}
+
 /// Result of a membership change.
 #[derive(Serialize, Clone, Debug)]
 pub struct MemberChange {
@@ -1368,6 +1382,58 @@ impl Engine {
             .collect();
         out.sort_by(|a, b| (a.status != "active", &a.id).cmp(&(b.status != "active", &b.id)));
         Ok(out)
+    }
+
+    /// Invites that can still be used: accepted, not consumed by a `Join`,
+    /// not revoked, not expired. Newest first.
+    pub fn open_invites(&self, room: &str) -> Result<Vec<InviteRow>> {
+        let r = self.room(room)?;
+        let accepted = |e: &&Entry| r.state.accepted.contains(&e.id);
+        let mut closed: HashSet<EntryId> = HashSet::new();
+        for e in r.dag.ordered().filter(accepted) {
+            match e.public() {
+                Ok(Public::Join { invite, .. }) | Ok(Public::InviteRevoke { invite }) => {
+                    closed.insert(invite);
+                }
+                _ => {}
+            }
+        }
+        let me = r.state.role_of(&r.me);
+        let now = now_ms();
+        let mut out = Vec::new();
+        for e in r.dag.ordered().filter(accepted).filter(|e| !closed.contains(&e.id)) {
+            let Ok(Public::Invite { role, expires_at, .. }) = e.public() else { continue };
+            if expires_at < now {
+                continue;
+            }
+            let label = r
+                .content_key(&e.header.epoch_id)
+                .and_then(|ck| e.open_private(&ck).ok().flatten())
+                .and_then(|v| entry::label_from_value(&v).ok().flatten());
+            out.push(InviteRow {
+                id: id_hex(&e.id),
+                role: role.name().into(),
+                label,
+                created: e.header.time,
+                expires_at,
+                created_by: id_hex(&e.header.author),
+                created_by_name: r.names.get(&e.header.author).and_then(|n| n.0.clone()),
+                can_revoke: me >= Some(Role::Admin) && (role <= Role::Writer || me == Some(Role::Owner)),
+            });
+        }
+        out.reverse();
+        Ok(out)
+    }
+
+    /// Revoke an unused invite (§9.6, D49).
+    pub fn revoke_invite(&mut self, room: &str, invite: &str) -> Result<()> {
+        let id = parse_entry_id(invite)?;
+        let row = self.open_invites(room)?.into_iter().find(|i| i.id == invite).ok_or_else(|| Error::msg("this invite was already used, revoked, or has expired"))?;
+        if !row.can_revoke {
+            return Err(Error::msg(format!("you cannot revoke an invite for the {} role", row.role)));
+        }
+        self.room_mut(room)?.append(Kind::InviteRevoke, Public::InviteRevoke { invite: id }, None)?;
+        Ok(())
     }
 
     /// Roles that a member with role `me` may give to a member with role

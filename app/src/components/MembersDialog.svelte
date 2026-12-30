@@ -2,7 +2,7 @@
   import Modal from "./Modal.svelte";
   import Confirm from "./Confirm.svelte";
   import RekeyDialog from "./RekeyDialog.svelte";
-  import { api, collator, errText, type MemberChange, type MemberRow } from "../lib/api";
+  import { api, collator, errText, fmtDate, type InviteRow, type MemberChange, type MemberRow } from "../lib/api";
   let { room, roomName, myRole, onleave, onclose }: {
     room: string; roomName: string; myRole: string | null; onleave: () => void; onclose: () => void;
   } = $props();
@@ -12,6 +12,8 @@
   let saved = $state(false);
   // Dialogs shown instead of the member list (one modal at a time).
   let removing = $state<MemberRow | null>(null);
+  let revoking = $state<InviteRow | null>(null);
+  let invites = $state<InviteRow[]>([]);
   let rekeying = $state(false);
   let rekeyReason = $state<string | null>(null);
 
@@ -22,6 +24,7 @@
         Number(a.status !== "active") - Number(b.status !== "active") ||
         collator.compare(a.display_name ?? "￿", b.display_name ?? "￿") || a.id.localeCompare(b.id));
       myName = list.find((m) => m.is_me)?.display_name ?? "";
+      invites = ["admin", "owner"].includes(myRole ?? "") ? await api.listInvites(room) : [];
     } catch (e) { error = errText(e); }
   }
   $effect(() => { load(); });
@@ -59,6 +62,10 @@
   <Confirm title="Remove {label(removing)}" danger ok="Remove" onclose={() => { removing = null; void load(); }}
     message="{label(removing)} ({short(removing.id)}) will no longer be a member of {roomName}. This cannot be undone; to come back, they need a new invite. Files they already copied stay with them."
     onconfirm={async () => { if (removing) after(await api.removeMember(room, removing.id), label(removing)); }} />
+{:else if revoking}
+  <Confirm title="Revoke invite" danger ok="Revoke" onclose={() => { revoking = null; void load(); }}
+    message="The invite{revoking.label ? ` “${revoking.label}”` : ""} for the {revoking.role} role can no longer be used. If someone uses it at the same time, their membership is cancelled too."
+    onconfirm={async () => { if (revoking) await api.revokeInvite(room, revoking.id); }} />
 {:else if rekeying}
   <RekeyDialog {room} reason={rekeyReason} onclose={() => { rekeying = false; rekeyReason = null; void load(); }} />
 {:else}
@@ -101,6 +108,23 @@
     </tbody>
   </table>
   <p class="muted note">Names are chosen by each member and are not verified. Compare IDs when it matters.</p>
+  {#if invites.length}
+    <h3>Open invites</h3>
+    <table>
+      <thead><tr><th>Label</th><th>Role</th><th>Created by</th><th>Valid until</th><th></th></tr></thead>
+      <tbody>
+        {#each invites as i (i.id)}
+          <tr>
+            <td>{i.label ?? "–"}</td>
+            <td>{i.role}</td>
+            <td title={i.created_by}>{i.created_by_name ?? short(i.created_by)}</td>
+            <td>{fmtDate(i.expires_at)}</td>
+            <td class="act">{#if i.can_revoke}<button class="danger" onclick={() => (revoking = i)}>Revoke…</button>{/if}</td>
+          </tr>
+        {/each}
+      </tbody>
+    </table>
+  {/if}
   {#if error}<div class="error">{error}</div>{/if}
   {#snippet actions()}
     <button class="danger left" onclick={onleave} disabled={!myRole}>Leave room…</button>
@@ -120,6 +144,7 @@
   .tag { font-size: 10.5px; padding: 1px 6px; border-radius: 9px; background: var(--hover); color: var(--muted); margin-left: 6px; }
   .tag.warn { color: var(--warn); }
   .note { font-size: 12px; margin: 0; }
+  h3 { margin: 6px 0 0; font-size: 13px; font-weight: 600; }
   select { padding: 2px 6px; }
   .act { text-align: right; }
   .act button { padding: 2px 8px; font-size: 12px; }
