@@ -1,0 +1,18 @@
+<!-- icon.png with the margin that macOS icons have. After a change, run in app/:
+     npx tauri icon src-tauri/icons/macos.svg -o /tmp/icons && cp /tmp/icons/icon.icns src-tauri/icons/ -->
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="g" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#4338ca"/>
+      <stop offset="1" stop-color="#5641a2"/>
+    </linearGradient>
+  </defs>
+  <g transform="translate(100 100) scale(1.609375)">
+    <rect width="512" height="512" rx="96" fill="url(#g)"/>
+    <g fill="#fff" stroke="#e6e8ff" stroke-width="6">
+      <circle cx="256.5" cy="319" r="88.5"/>
+      <circle cx="316.5" cy="214" r="88.5"/>
+      <circle cx="196.5" cy="214" r="88.5"/>
+    </g>
+  </g>
+</svg>

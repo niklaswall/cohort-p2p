@@ -14,6 +14,8 @@ use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager, State};
 
 mod launch;
+#[cfg(target_os = "macos")]
+mod menu;
 mod opened;
 mod update;
 
@@ -793,7 +795,10 @@ fn main() {
     let (watch_engine, watch_net) = (engine.clone(), net.clone());
     let opened: Arc<opened::Opened> = Arc::default();
     let watch_opened = opened.clone();
-    tauri::Builder::default()
+    let builder = tauri::Builder::default();
+    #[cfg(target_os = "macos")]
+    let builder = menu::add(builder);
+    builder
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_updater::Builder::new().pubkey(cohort_update::MINISIGN_PUB.trim()).build())
         .manage(AppState { engine, ops: Arc::new(Ops::default()), net, opened, updates: update::Updates::default() })
@@ -908,7 +913,7 @@ fn main() {
         .run(|app, event| {
             // Do not leave decrypted files behind.
             if let tauri::RunEvent::Exit = event {
-                app.state::<AppState>().opened.close(app, None);
+                app.state::<AppState>().opened.close_on_exit(app);
             }
         });
 }

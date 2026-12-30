@@ -16,7 +16,7 @@
 <Modal title="Cohort {update.version} is available" onclose={() => { if (!busy) onclose(); }}>
   <p>You have version {current}.
     {#if update.installable}Cohort restarts after the update, and you need your passphrase again.
-    {:else}This package cannot update itself: download the new one from the releases page and install it.{/if}</p>
+    {:else}Cohort cannot update itself here: download the new one from the releases page and install it.{/if}</p>
   {#if update.notes}<div class="notes">{update.notes}</div>{/if}
   {#if busy && update.installable}<p class="muted">Downloading and installing… The status bar shows the progress.</p>{/if}
   {#if error}<div class="error" role="alert">{error}</div>{/if}

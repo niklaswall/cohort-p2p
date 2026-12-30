@@ -162,6 +162,12 @@ impl OpenedFile {
         let _ = write_record(&mut self.record, &hash);
     }
 
+    /// Leave the decrypted file in place when this is dropped, as after a crash:
+    /// `sweep_leftovers` reports it later.
+    pub fn keep(&mut self) {
+        self._dir.disable_cleanup(true);
+    }
+
     pub fn in_use(&self) -> bool {
         has_lock_file(&self.path) || is_open(&self.path)
     }
@@ -241,7 +247,43 @@ fn is_open(path: &Path) -> bool {
     res.is_err_and(|e| e.raw_os_error() == Some(ERROR_SHARING_VIOLATION))
 }
 
-#[cfg(not(any(target_os = "linux", windows)))]
+#[cfg(target_os = "macos")]
+fn is_open(path: &Path) -> bool {
+    use std::os::unix::ffi::OsStrExt;
+    // From libproc.h (part of libSystem), missing from the libc crate.
+    unsafe extern "C" {
+        fn proc_listpidspath(
+            kind: u32,
+            typeinfo: u32,
+            path: *const libc::c_char,
+            pathflags: u32,
+            buffer: *mut libc::c_void,
+            buffersize: libc::c_int,
+        ) -> libc::c_int;
+    }
+    const PROC_ALL_PIDS: u32 = 1;
+    /// Not the ones that only watch the file for changes, such as Finder.
+    const PROC_LISTPIDSPATH_EXCLUDE_EVTONLY: u32 = 2;
+    let Ok(cpath) = std::ffi::CString::new(path.as_os_str().as_bytes()) else { return false };
+    // One process is enough, but leave some room.
+    let mut pids = [0 as libc::pid_t; 64];
+    // Only sees processes of the same user, which are the only ones that can
+    // open the file: its folder is private. Returns the bytes written, or -1.
+    // SAFETY: the path is NUL-terminated and the buffer has the given size.
+    let n = unsafe {
+        proc_listpidspath(
+            PROC_ALL_PIDS,
+            0,
+            cpath.as_ptr(),
+            PROC_LISTPIDSPATH_EXCLUDE_EVTONLY,
+            pids.as_mut_ptr().cast(),
+            std::mem::size_of_val(&pids) as libc::c_int,
+        )
+    };
+    n > 0
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
 fn is_open(_path: &Path) -> bool {
     false
 }
@@ -346,7 +388,7 @@ mod tests {
         assert_eq!(run(&mut o, &mut t, 5), Poll::Idle);
     }
 
-    #[cfg(any(target_os = "linux", windows))]
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     #[test]
     fn an_application_that_holds_the_file_is_noticed_when_it_closes() {
         let tmp = tempfile::tempdir().unwrap();
@@ -392,6 +434,17 @@ mod tests {
         std::fs::remove_file(&lock).unwrap();
         assert!(!o.unsettled());
         assert_eq!(run(&mut o, &mut t, 5), Poll::Closed);
+    }
+
+    #[test]
+    fn a_kept_file_is_reported_as_a_leftover() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut o = opened(tmp.path(), b"one");
+        let path = o.path().to_path_buf();
+        std::fs::write(&path, b"my work").unwrap();
+        o.keep();
+        drop(o);
+        assert_eq!(sweep_in(tmp.path()), [path]);
     }
 
     #[test]

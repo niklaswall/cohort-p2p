@@ -238,13 +238,17 @@ fn prepare(new: &Version, yes: bool) -> Res<()> {
 
 // ------------------------------------------------------------------- sign
 
-fn package_names(v: &Version) -> [(Option<&'static str>, String); 5] {
+fn package_names(v: &Version) -> [(Option<&'static str>, String); 8] {
     [
         (Some("windows-x86_64-nsis"), format!("cohort-{v}-windows-x86_64-setup.exe")),
         (Some("linux-x86_64-appimage"), format!("cohort-{v}-linux-x86_64.AppImage")),
         (Some("linux-x86_64-deb"), format!("cohort-{v}-linux-x86_64.deb")),
+        // The .dmg is for installing; the app updates itself from the archive.
+        (Some("macos-aarch64-app"), format!("cohort-{v}-macos-aarch64.app.tar.gz")),
+        (None, format!("cohort-{v}-macos-aarch64.dmg")),
         (None, format!("cohort-cli-{v}-linux-x86_64.tar.gz")),
         (None, format!("cohort-cli-{v}-windows-x86_64.zip")),
+        (None, format!("cohort-cli-{v}-macos-aarch64.tar.gz")),
     ]
 }
 

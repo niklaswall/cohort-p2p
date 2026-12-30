@@ -308,9 +308,11 @@
     if (dialog || changed || update || !info?.unlocked) return;
     if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
     if (e.key === "F2" && selectedRows.length === 1 && canWrite) dialog = { kind: "rename", row: selectedRows[0] };
-    if (e.key === "Delete" && selectedRows.length && canWrite) dialog = { kind: "delete", rows: selectedRows };
+    // Mac keyboards have no Delete key; Finder uses Cmd+Backspace.
+    const del = e.key === "Delete" || (e.key === "Backspace" && e.metaKey);
+    if (del && selectedRows.length && canWrite) dialog = { kind: "delete", rows: selectedRows };
     if (e.key === "f" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); view = { kind: "search" }; }
-    if (e.key === "Backspace" && view.kind === "room" && crumbs.length > 1) select(view.room, crumbs[crumbs.length - 2].id);
+    if (e.key === "Backspace" && !e.metaKey && view.kind === "room" && crumbs.length > 1) select(view.room, crumbs[crumbs.length - 2].id);
   }
 </script>
 

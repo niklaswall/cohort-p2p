@@ -332,9 +332,11 @@ fn exported_names_are_safe_on_windows() {
         assert_eq!(local_name(name, true), want, "{name:?}");
         assert_eq!(local_name(name, false), name);
     }
-    let mut w = UsedNames::new(true);
+    let mut w = UsedNames::new(true, true);
     assert_eq!([w.pick("a.txt"), w.pick("A.txt"), w.pick("a:b"), w.pick("a_b")], ["a.txt", "A (1).txt", "a_b", "a_b (1)"]);
-    let mut u = UsedNames::new(false);
+    let mut m = UsedNames::new(false, true);
+    assert_eq!([m.pick("a.txt"), m.pick("A.txt"), m.pick("a:b")], ["a.txt", "A (1).txt", "a:b"], "macOS");
+    let mut u = UsedNames::new(false, false);
     assert_eq!([u.pick("a.txt"), u.pick("A.txt")], ["a.txt", "A.txt"]);
 }
 

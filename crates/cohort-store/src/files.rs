@@ -281,20 +281,25 @@ pub(crate) fn local_name(name: &str, windows: bool) -> String {
     s
 }
 
-/// File names already used in one output folder. Windows ignores case, so
-/// `a.txt` and `A.txt` would overwrite each other there.
+/// File names already used in one output folder. Windows and macOS ignore case,
+/// so `a.txt` and `A.txt` would overwrite each other there.
 pub(crate) struct UsedNames {
     windows: bool,
+    ignore_case: bool,
     used: HashSet<String>,
 }
 
 impl UsedNames {
-    pub(crate) fn new(windows: bool) -> Self {
-        UsedNames { windows, used: HashSet::new() }
+    /// For the system this runs on.
+    pub(crate) fn local() -> Self {
+        Self::new(cfg!(windows), cfg!(any(windows, target_os = "macos")))
+    }
+    pub(crate) fn new(windows: bool, ignore_case: bool) -> Self {
+        UsedNames { windows, ignore_case, used: HashSet::new() }
     }
     /// A safe name that was not handed out before.
     pub(crate) fn pick(&mut self, name: &str) -> String {
-        let key = |n: &str| if self.windows { n.to_lowercase() } else { n.to_string() };
+        let key = |n: &str| if self.ignore_case { n.to_lowercase() } else { n.to_string() };
         let n = unique_name(&local_name(name, self.windows), |n| self.used.contains(&key(n)));
         self.used.insert(key(&n));
         n

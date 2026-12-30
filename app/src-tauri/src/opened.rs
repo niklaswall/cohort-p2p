@@ -84,6 +84,20 @@ impl Opened {
         self.emit(app);
     }
 
+    /// The app is ending. Usually nothing is left to lose here: the user was
+    /// asked, or nothing changed. But the system can also end the app without
+    /// asking (quitting from the macOS Dock, logging out): then keep changed
+    /// files, which the next unlock reports.
+    pub fn close_on_exit(&self, app: &AppHandle) {
+        for s in self.list.lock().unwrap().values() {
+            let mut file = s.file.lock().unwrap();
+            if s.writable && (s.info.stage != Stage::Open || file.unsettled()) {
+                file.keep();
+            }
+        }
+        self.close(app, None);
+    }
+
     fn poll(&self, app: &AppHandle) {
         for (id, file) in self.files(Stage::Open) {
             let res = file.lock().unwrap().poll();
@@ -279,17 +293,22 @@ pub async fn opened_leftovers() -> CmdResult<Vec<String>> {
 
 /// Quit although files are still open or changed.
 #[tauri::command]
-pub fn quit(app: AppHandle) {
+pub fn quit(app: AppHandle, state: State<AppState>) {
+    state.opened.close(&app, None);
     app.exit(0);
 }
 
 /// The window is being closed: quit now, or let the UI ask first.
 pub fn close_requested(app: &AppHandle, api: &tauri::CloseRequestApi) {
-    let opened = app.state::<AppState>().opened.clone();
-    if opened.list.lock().unwrap().is_empty() {
-        return;
+    if !app.state::<AppState>().opened.list.lock().unwrap().is_empty() {
+        api.prevent_close();
+        request_quit(app);
     }
-    api.prevent_close();
+}
+
+/// Quit, but let the UI ask first if changes would be lost.
+pub fn request_quit(app: &AppHandle) {
+    let opened = app.state::<AppState>().opened.clone();
     let app = app.clone();
     // Comparing files can take a while.
     std::thread::spawn(move || {
@@ -297,6 +316,11 @@ pub fn close_requested(app: &AppHandle, api: &tauri::CloseRequestApi) {
         if names.is_empty() {
             app.exit(0);
         } else {
+            // With the macOS menu, the window may be minimized.
+            if let Some(w) = app.get_webview_window("main") {
+                let _ = w.unminimize();
+                let _ = w.set_focus();
+            }
             let _ = app.emit("quit-blocked", names);
         }
     });

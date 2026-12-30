@@ -16,21 +16,31 @@ The protocol is specified in [cohort-p2p.md](cohort-p2p.md).
 
 ## Installation
 
-Download the latest version from the [Releases page](https://github.com/niklaswall/cohort-p2p/releases). All packages are for 64-bit x86. `<version>` below stands for the version you downloaded, for example `0.2.0`.
+Download the latest version from the [Releases page](https://github.com/niklaswall/cohort-p2p/releases). The Windows and Linux packages are for 64-bit x86, the macOS packages for Apple silicon (M1 or later; Intel Macs are not supported). `<version>` below stands for the version you downloaded, for example `0.2.0`.
 
 | System | Package |
 |--------|---------|
 | Windows | `cohort-<version>-windows-x86_64-setup.exe` |
+| macOS | `cohort-<version>-macos-aarch64.dmg` |
 | Debian, Ubuntu | `cohort-<version>-linux-x86_64.deb` |
 | Other Linux | `cohort-<version>-linux-x86_64.AppImage` |
 | Linux, command line only | `cohort-cli-<version>-linux-x86_64.tar.gz` |
 | Windows, command line only | `cohort-cli-<version>-windows-x86_64.zip` |
+| macOS, command line only | `cohort-cli-<version>-macos-aarch64.tar.gz` |
 
-The Linux packages need glibc 2.35 or newer (Ubuntu 22.04, Debian 12, or later).
+The Linux packages need glibc 2.35 or newer (Ubuntu 22.04, Debian 12, or later). The macOS packages need macOS 13 or newer. The app uses the `.app.tar.gz` file to update itself; you do not need it.
 
 ### Windows
 
 Run the setup program. It is not code-signed, so Windows SmartScreen may warn about it: choose **More info**, then **Run anyway**.
+
+### macOS
+
+Open the `.dmg` and drag **Cohort** to **Applications**. Start it from there, not from the disk image, or it cannot update itself.
+
+The app is not notarized by Apple, so macOS blocks it the first time. Close the warning, open **System Settings → Privacy & Security**, scroll down, and choose **Open Anyway** next to Cohort. If macOS asks whether Cohort may find devices on your local network, allow it to sync directly with members on the same network.
+
+macOS also blocks the command line program if you downloaded it with a browser. After unpacking it, run `xattr -d com.apple.quarantine cohort`.
 
 ### Debian and Ubuntu
 
@@ -55,13 +65,15 @@ Each release has a `SHA256SUMS.txt`. Put it in the same folder as the download a
 sha256sum --check --ignore-missing SHA256SUMS.txt
 ```
 
+On macOS, use `shasum -a 256` instead of `sha256sum`.
+
 ### Updates
 
 From the first version after 0.2.0, the app looks for a new release on GitHub after you unlock it, and then once a day. It never installs anything without asking.
 
 | Package | Update |
 |---------|--------|
-| Windows, AppImage | Choose **Install and restart**. |
+| Windows, macOS, AppImage | Choose **Install and restart**. |
 | `.deb` | The app tells you about the new version. Download it and install it as above. |
 | Command line | Replace the program by hand. |
 

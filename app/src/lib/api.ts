@@ -175,9 +175,10 @@ export function fmtSize(n: number | null | undefined): string {
   return `${i === 0 ? v : numFmt.format(v)} ${units[i]}`;
 }
 
-/** Files that run code when opened, on Windows or a Linux desktop. */
+/** Files that run code when opened, on Windows, macOS or a Linux desktop. */
 const programs = new Set((
   "appimage appref-ms application bat chm cmd com cpl deb desktop diagcab exe gadget hta inf iso img jar js jse lnk msc msi msix msp " +
+  "action applescript bash command csh dmg fileloc inetloc ksh mobileconfig mpkg pkg prefpane scpt scptd shortcut sparsebundle sparseimage terminal tool webloc workflow zsh " +
   "pif ps1 psm1 py pyw rdp reg rpm run scf scr settingcontent-ms sh url vb vbe vbs vhd vhdx ws wsf wsh xll"
 ).split(" "));
 export function isProgram(name: string): boolean {

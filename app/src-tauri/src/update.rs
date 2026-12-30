@@ -44,6 +44,16 @@ fn target() -> Option<(&'static str, bool)> {
         BundleType::AppImage => Some(("linux-x86_64-appimage", true)),
         // Belongs to the package manager and needs root.
         BundleType::Deb => Some(("linux-x86_64-deb", false)),
+        // Tauri reports this for every macOS build.
+        #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+        BundleType::App => {
+            let exe = std::env::current_exe().ok()?;
+            let exe = exe.to_str()?;
+            // Started from the disk image, or not moved out of the downloads:
+            // macOS then runs it from a read-only place.
+            let read_only = exe.starts_with("/Volumes/") || exe.contains("/AppTranslocation/");
+            exe.contains(".app/Contents/MacOS/").then_some(("macos-aarch64-app", !read_only))
+        }
         _ => None,
     }
 }

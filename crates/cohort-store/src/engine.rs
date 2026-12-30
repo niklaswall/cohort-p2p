@@ -301,7 +301,8 @@ pub struct Engine {
 }
 
 impl Engine {
-    /// `COHORT_DATA_DIR`, else the platform data dir (`~/.local/share/cohort`).
+    /// `COHORT_DATA_DIR`, else `cohort` in the platform data dir
+    /// (`~/.local/share`, on macOS `~/Library/Application Support`).
     pub fn default_data_dir() -> PathBuf {
         if let Some(d) = std::env::var_os("COHORT_DATA_DIR") {
             return PathBuf::from(d);
@@ -1217,11 +1218,11 @@ impl Engine {
         let r = self.room(room)?;
         let mut plan = ExportPlan { blob_dir: Room::blob_dir(&r.dir), roots: Vec::new(), dirs: Vec::new(), items: Vec::new() };
         let mut seen = HashSet::new();
-        let mut roots = crate::files::UsedNames::new(cfg!(windows));
+        let mut roots = crate::files::UsedNames::local();
         fn add_node(t: &Tree, n: &Node, rel: PathBuf, plan: &mut ExportPlan) {
             if n.is_dir {
                 plan.dirs.push(rel.clone());
-                let mut names = crate::files::UsedNames::new(cfg!(windows));
+                let mut names = crate::files::UsedNames::local();
                 for (cid, name) in t.display_names(&n.id) {
                     add_node(t, &t.nodes[&cid], rel.join(names.pick(&name)), plan);
                 }

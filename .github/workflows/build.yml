@@ -1,4 +1,4 @@
-# Tests and builds the desktop app and the `cohort` CLI for Linux and Windows.
+# Tests and builds the desktop app and the `cohort` CLI for Linux, Windows and macOS.
 # Pushing a tag `v<version>` also creates a draft release. It is signed and
 # published with `tools/release.sh publish`: GitHub never has the signing keys.
 name: Build
@@ -34,6 +34,7 @@ jobs:
           # The oldest available image: binaries need its glibc (2.35) or newer.
           - { name: linux-x86_64, os: ubuntu-22.04 }
           - { name: windows-x86_64, os: windows-2022 }
+          - { name: macos-aarch64, os: macos-15 }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
     defaults:
@@ -85,6 +86,11 @@ jobs:
         if: runner.os == 'Windows'
         run: echo "RUSTFLAGS=-Clink-arg=/DEBUG:NONE" >> "$GITHUB_ENV"
 
+      # The same as in tauri.macos.conf.json, for the CLI and for C code.
+      - name: Set the oldest supported macOS
+        if: runner.os == 'macOS'
+        run: echo "MACOSX_DEPLOYMENT_TARGET=$(jq -r .bundle.macOS.minimumSystemVersion app/src-tauri/tauri.macos.conf.json)" >> "$GITHUB_ENV"
+
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
@@ -129,6 +135,14 @@ jobs:
             cp $b/deb/*.deb "out/cohort-$VERSION-linux-x86_64.deb"
             cp $b/appimage/*.AppImage "out/cohort-$VERSION-linux-x86_64.AppImage"
             tar -C target/release -czf "out/cohort-cli-$VERSION-linux-x86_64.tar.gz" cohort -C "$PWD" LICENSE THIRD-PARTY-LICENSES.txt
+          elif [[ "$RUNNER_OS" == macOS ]]; then
+            # No Apple account: only signed ad hoc, which Apple silicon requires.
+            codesign --verify --deep --strict --verbose=2 $b/macos/Cohort.app
+            cp $b/dmg/*.dmg "out/cohort-$VERSION-macos-aarch64.dmg"
+            # Without this, tar adds "._" files that break the signature.
+            export COPYFILE_DISABLE=1
+            tar -C $b/macos -czf "out/cohort-$VERSION-macos-aarch64.app.tar.gz" Cohort.app
+            tar -C target/release -czf "out/cohort-cli-$VERSION-macos-aarch64.tar.gz" cohort -C "$PWD" LICENSE THIRD-PARTY-LICENSES.txt
           else
             cp $b/nsis/*-setup.exe "out/cohort-$VERSION-windows-x86_64-setup.exe"
             (cd target/release && 7z a -tzip "$GITHUB_WORKSPACE/out/cohort-cli-$VERSION-windows-x86_64.zip" cohort.exe ../../LICENSE ../../THIRD-PARTY-LICENSES.txt)
