@@ -492,6 +492,9 @@ struct Ctx<'a> {
     invalid_reductions: HashSet<EntryId>,
     /// Members with concurrent KeyUpdates: (K1, K2).
     key_conflicts: HashMap<MemberId, (EntryId, EntryId)>,
+    /// Whether an entry's author is a member in the entry's own causal past
+    /// (confirmations of contested Joins, §9.5).
+    member_cache: std::cell::RefCell<HashMap<EntryId, bool>>,
 }
 
 /// Compute the room state from the DAG (§6.4).
@@ -554,6 +557,7 @@ impl<'a> Ctx<'a> {
             grants: HashSet::new(),
             invalid_reductions: HashSet::new(),
             key_conflicts,
+            member_cache: Default::default(),
         }
     }
 
@@ -745,11 +749,9 @@ impl<'a> Ctx<'a> {
                     match invites.get(invite) {
                         Some((pk, expires)) if valid_invite && h.time <= *expires => {
                             let msg = entry::invite_accept_msg(&self.room_id, invite, keys);
-                            if crypto::verify(pk, &msg, crypto::ctx::INVITE_ACCEPT, invite_sig) {
-                                consumed.insert(*invite)
-                            } else {
-                                false
-                            }
+                            crypto::verify(pk, &msg, crypto::ctx::INVITE_ACCEPT, invite_sig)
+                                && self.join_wins(id, invite, pk, *expires, scope)
+                                && consumed.insert(*invite)
                         }
                         _ => false,
                     }
@@ -777,6 +779,68 @@ impl<'a> Ctx<'a> {
             }
         }
         accepted
+    }
+
+    /// Whether Join `j` consumes `invite` (§9.5, D51). Without a contest it
+    /// does. Otherwise the Join first *confirmed* wins: a confirmation is an
+    /// entry by someone other than the contestants that has the Join in its
+    /// causal past, by a member in that entry's own causal past. Members write
+    /// them, so the holder of a leaked invite cannot grind them as it can
+    /// grind entry IDs. Unconfirmed Joins lose to confirmed ones, and among
+    /// themselves the first in total order wins.
+    fn join_wins(&self, j: &EntryId, invite: &EntryId, pk: &[u8], expires: u64, scope: Option<&HashSet<EntryId>>) -> bool {
+        let inv_bit = self.mem_idx[invite];
+        let contestants: Vec<EntryId> = self
+            .mem
+            .iter()
+            .filter(|o| scope.is_none_or(|s| s.contains(*o)) && self.manc[*o].get(inv_bit))
+            .filter(|o| match self.publics.get(*o) {
+                Some(Public::Join { invite: i, keys, invite_sig }) if i == invite => {
+                    let revoked = self.revokes.iter().any(|(r, (ri, ranc))| {
+                        ri == invite && !ranc.contains(*o) && scope.is_none_or(|s| s.contains(r))
+                    });
+                    !revoked
+                        && self.header(o).time <= expires
+                        && crypto::verify(pk, &entry::invite_accept_msg(&self.room_id, invite, keys), crypto::ctx::INVITE_ACCEPT, invite_sig)
+                }
+                _ => false,
+            })
+            .copied()
+            .collect();
+        if contestants.len() <= 1 {
+            return true;
+        }
+        let authors: HashSet<MemberId> = contestants.iter().map(|c| self.header(c).author).collect();
+        let key = |c: &EntryId| (self.confirmation(c, &authors, scope).unwrap_or(usize::MAX), self.pos[c]);
+        contestants.iter().min_by_key(|c| key(c)) == Some(j)
+    }
+
+    /// Position of the first confirmation of Join `j` (see [`Ctx::join_wins`]).
+    fn confirmation(&self, j: &EntryId, contestants: &HashSet<MemberId>, scope: Option<&HashSet<EntryId>>) -> Option<usize> {
+        let bit = self.mem_idx[j];
+        for c in &self.order[self.pos[j] + 1..] {
+            if scope.is_some_and(|s| !s.contains(c)) || contestants.contains(&self.header(c).author) || !self.manc[c].get(bit) {
+                continue;
+            }
+            if self.member_in_own_past(c) {
+                return Some(self.pos[c]);
+            }
+        }
+        None
+    }
+
+    /// Whether `c`'s author is an active member in `c`'s causal past. Judged
+    /// in a strictly smaller DAG, so the recursion ends.
+    fn member_in_own_past(&self, c: &EntryId) -> bool {
+        if let Some(v) = self.member_cache.borrow().get(c) {
+            return *v;
+        }
+        let anc = self.dag.ancestors(c);
+        let accepted = self.evaluate_membership(Some(&anc));
+        let members = self.replay(accepted.iter().filter(|(id, ok)| **ok && anc.contains(*id)).map(|(id, _)| *id));
+        let v = active_role(&members, &self.header(c).author).is_some();
+        self.member_cache.borrow_mut().insert(*c, v);
+        v
     }
 
     /// Accept or reject every entry in the DAG.

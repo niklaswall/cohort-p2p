@@ -627,7 +627,10 @@ Join.public = {
 A `Join` is accepted if all of the following hold:
 1. The referenced `Invite` is accepted and is in the `Join`'s causal past.
 2. `invite_sig` verifies under `invite_pk`.
-3. The invite is not revoked and not already **consumed**. The first accepted `Join` in total order consumes the invite. Later `Join`s referencing it are rejected, and clients MUST alert admins because this indicates a leaked invite.
+3. The invite is not revoked and not already **consumed**. Only one `Join` consumes an invite; the others are rejected, and clients MUST alert admins because this indicates a leaked invite. Which one (Draft 0.11, D51):
+   - Without a competing `Join` of the same invite, the `Join` consumes it.
+   - Otherwise the `Join` that was **confirmed** first consumes it. A confirmation of `Join` J is an entry C by an author other than the competing joiners, with J in C's causal past, whose author is an active member in the room state of C's own causal past (judged recursively in that smaller DAG, so there are no cycles). The first confirmation is the one earliest in total order; an unconfirmed `Join` loses to a confirmed one, and unconfirmed `Join`s are ordered by total order.
+   - Rationale: a `Join`'s only parent is its invite, so competing `Join`s have the same depth and the entry ID decides their total order. The holder of a used invite can grind entry IDs (for example through the claimed time); with a total-order rule a late `Join` could take a member's place and retroactively reject them. Confirmations are written by members, normally the responder's `KeyShare` (§9.7), and honest responders refuse a `Join` for an invite they know to be used.
 
 **Revocation (Draft 0.11, D49).** An `InviteRevoke` is judged in its own causal past, like a reduction (§6.4 rule 1): it is valid if the revoked `Invite` is in that past and accepted there, and the author has the role needed to create that invite (§5.1). A valid revoke rejects every `Join` of its invite that is **not** in the revoke's causal past, wherever the `Join` sorts. (A `Join`'s only parent is its invite, so it nearly always sorts before a later revoke; a total-order rule would let it through.) A revoke whose author had already seen a `Join` leaves that member alone. A `Join` concurrent with a revoke is cancelled, which fails closed like the caps of §6.6, and so is everything that depends on it. Responders that know a valid revoke refuse a `Join` of that invite (§10.3). Drafts up to 0.10 used the total-order rule and let any admin revoke any invite.
 4. `Join.time ≤ expires_at`. The default lifetime is **30 days** from creation, and the inviter may choose a shorter or longer one. This check is best effort, since `time` is author-claimed. Honest peers additionally refuse to *relay* joins they receive after `expires_at` by their own clock.
@@ -641,7 +644,7 @@ The new member's role is the invite's role.
 If both the invite file and the words are intercepted:
 
 - **Before use:** the attacker can join, but only by committing a `Join` to the chain. A peer never serves data to an unenrolled peer before committing its `Join` (§10.3), so there is no silent access. Every member sees the new member and the invite's label. When the legitimate invitee then tries to join, their `Join` is rejected as a second use, and clients MUST alert admins. The response is to `Remove` the attacker and `Rekey`.
-- **After use or expiry:** the invite is worthless. It holds no content key, and its invite key cannot be used again.
+- **After use or expiry:** the invite is worthless. It holds no content key, and a later `Join` cannot take the place of the member who used it once that member's `Join` is confirmed (§9.5). Such a `Join` is still stored and relayed, so admins are alerted.
 
 Admins SHOULD be notified of every `Join`. Short expiry and separate channels for the file and the words still limit the exposure window.
 

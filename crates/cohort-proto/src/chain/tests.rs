@@ -145,6 +145,36 @@ fn invite_join_and_reuse() {
 }
 
 #[test]
+fn a_used_invite_cannot_take_a_confirmed_members_place() {
+    // §9.5 (D51): both Joins have the invite as their only parent, so they have
+    // the same depth and the entry ID would decide. The member's Join was
+    // confirmed by the owner; the late Join, ground to sort first, still loses.
+    let o = Who::new();
+    let bob = Who::new();
+    let mut t = T::genesis(&o, None);
+    let inv = t.invite(&o, Role::Writer, None);
+    let jb = t.join(&bob, inv, Some(vec![inv]));
+    let confirm = t.content(&o, None); // e.g. the owner's KeyShare: has jb in its past
+    let mut je = None;
+    for _ in 0..64 {
+        let eve = Who::new();
+        let j = t.join(&eve, inv, Some(vec![inv]));
+        if j < jb {
+            je = Some((j, eve));
+            break;
+        }
+    }
+    let (je, eve) = je.expect("a Join that sorts before Bob's");
+    assert_eq!(t.dag.depth(&je), t.dag.depth(&jb));
+    let s = t.state();
+    assert!(s.accepted.contains(&jb) && s.accepted.contains(&confirm));
+    assert!(s.rejected.contains(&je));
+    assert!(s.duplicate_joins.contains(&je));
+    assert_eq!(s.role_of(&bob.id()), Some(Role::Writer));
+    assert_eq!(s.role_of(&eve.id()), None);
+}
+
+#[test]
 fn writer_cannot_invite_admin_cannot_invite_admin() {
     let o = Who::new();
     let w = Who::new();
