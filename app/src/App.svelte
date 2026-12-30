@@ -20,6 +20,7 @@
   import JoinDialog from "./components/JoinDialog.svelte";
   import MembersDialog from "./components/MembersDialog.svelte";
   import DeleteRoom from "./components/DeleteRoom.svelte";
+  import LeaveRoom from "./components/LeaveRoom.svelte";
   import OpenedChanged from "./components/OpenedChanged.svelte";
   import NetworkDialog from "./components/NetworkDialog.svelte";
   import AboutDialog from "./components/AboutDialog.svelte";
@@ -29,7 +30,7 @@
   type Dialog =
     | { kind: "mkdir" } | { kind: "rename"; row: Row } | { kind: "delete"; rows: Row[] } | { kind: "versions"; row: Row }
     | { kind: "create" } | { kind: "join" } | { kind: "invite" } | { kind: "members" } | { kind: "network" } | { kind: "about" } | { kind: "forget" }
-    | { kind: "run"; row: Row } | { kind: "discard"; names: string[]; then: "lock" | "quit" } | { kind: "deleteRoom"; room: RoomSummary } | { kind: "roomSettings"; room: RoomSummary } | null;
+    | { kind: "run"; row: Row } | { kind: "discard"; names: string[]; then: "lock" | "quit" } | { kind: "deleteRoom"; room: RoomSummary } | { kind: "roomSettings"; room: RoomSummary } | { kind: "leave"; room: RoomSummary } | null;
 
   let info = $state<AppInfo | null>(null);
   let rooms = $state<RoomSummary[]>([]);
@@ -65,6 +66,7 @@
   const canRead = $derived(rank(role) >= 1);
   const canWrite = $derived(rank(role) >= 2 && !room?.pending);
   const canInvite = $derived(rank(role) >= 3 && !room?.pending);
+  const canWriteIn = (id: string) => rank(rooms.find((x) => x.id === id)?.role ?? null) >= 2;
   const selKey = $derived(view.kind === "room" ? `${view.room}/${view.dir}` : view.kind);
   const selectedRows = $derived(rows.filter((r) => selection.has(r.key)));
 
@@ -404,9 +406,8 @@
   {#if dialog?.kind === "mkdir" && here}
     {@render mkdirDialog(here.room, here.dir)}
   {:else if dialog?.kind === "versions"}
-    {@const r = dialog.row}
-    <VersionsDialog room={r.room} node={r.id} name={r.name} downloadDir={info.downloadDir} onclose={() => (dialog = null)}
-      canWrite={rank(rooms.find((x) => x.id === r.room)?.role ?? null) >= 2} />
+    <VersionsDialog room={dialog.row.room} node={dialog.row.id} name={dialog.row.name} downloadDir={info.downloadDir}
+      onclose={() => (dialog = null)} canWrite={canWriteIn(dialog.row.room)} />
   {:else if dialog?.kind === "rename"}
     {@render renameDialog(dialog.row)}
   {:else if dialog?.kind === "delete"}
@@ -423,9 +424,12 @@
   {:else if dialog?.kind === "about"}
     <AboutDialog onclose={() => (dialog = null)} onupdate={(u) => { dialog = null; update = u; }} />
   {:else if dialog?.kind === "members" && room}
-    <MembersDialog room={room.id} roomName={room.name} onclose={() => (dialog = null)} />
+    <MembersDialog room={room.id} roomName={room.name} myRole={room.role} onclose={() => (dialog = null)}
+      onleave={() => { if (room) dialog = { kind: "leave", room }; }} />
   {:else if dialog?.kind === "roomSettings"}
     <RoomSettings room={dialog.room.id} onclose={() => (dialog = null)} />
+  {:else if dialog?.kind === "leave"}
+    <LeaveRoom room={dialog.room} onclose={() => (dialog = null)} onleft={refreshRooms} />
   {:else if dialog?.kind === "deleteRoom"}
     <DeleteRoom room={dialog.room} onclose={() => (dialog = null)} ondeleted={refreshRooms} />
   {:else if dialog?.kind === "forget" && room}
@@ -455,6 +459,7 @@
     <button role="menuitem" onclick={() => (dialog = { kind: "members" })}>Members…</button>
     <button role="menuitem" onclick={() => (dialog = { kind: "roomSettings", room: r })}>Room settings…</button>
     <hr />
+    {#if r.role}<button role="menuitem" class="danger" onclick={() => (dialog = { kind: "leave", room: r })}>Leave room…</button>{/if}
     <button role="menuitem" class="danger" onclick={() => (dialog = { kind: "deleteRoom", room: r })}>Delete room from this device…</button>
   {/if}
 {/snippet}

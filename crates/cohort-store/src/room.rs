@@ -9,11 +9,11 @@ use crate::error::{Error, Result};
 use crate::fsutil::{now_ms, write_atomic};
 use crate::keystore::{EpochSecret, RoomSecrets};
 use cohort_proto::blob;
-use cohort_proto::chain::{compute_state, Dag, Inserted, RoomState};
+use cohort_proto::chain::{compute_state, Dag, Inserted, RoomState, Status};
 use cohort_proto::crypto::{KemKey, SigningKey};
 use cohort_proto::entry::{self, Entry, GenesisPrivate, Public, RekeyPrivate};
 use cohort_proto::tree::{self, OpCtx, Tree};
-use cohort_proto::types::{BlobId, EntryId, Id32, Kind, MemberId, ZERO32};
+use cohort_proto::types::{BlobId, EntryId, Id32, Kind, MemberId, Role, ZERO32};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
@@ -300,19 +300,76 @@ impl Room {
         (name, description.filter(|d| !d.is_empty() && entry::valid_room_description(d)))
     }
 
+    /// Members that may hold the current epoch's keys but should not (§6.3):
+    /// removed, left or equivocating members with a wrap for the current
+    /// epoch, and members lowered below reader by a reduction that the wrap's
+    /// author had not seen. A `Rekey` fixes this.
+    pub fn stale_key_holders(&self) -> Vec<MemberId> {
+        let epoch = self.current_epoch();
+        let lowered: Vec<(EntryId, MemberId)> = self
+            .dag
+            .ordered()
+            .filter(|e| e.kind() == Kind::RoleChange && self.state.accepted.contains(&e.id))
+            .filter_map(|e| match e.public() {
+                Ok(Public::RoleChange { target, role }) if role < Role::Reader => Some((e.id, target)),
+                _ => None,
+            })
+            .collect();
+        let mut out: Vec<MemberId> = Vec::new();
+        for w in self.state.wraps.iter().filter(|w| w.epoch_id == epoch) {
+            let m = w.wrap.recipient;
+            let Some(member) = self.state.members.get(&m) else { continue };
+            let stale = member.status != Status::Active
+                || self.state.equivocators.contains(&m)
+                || (member.role < Role::Reader
+                    && lowered.iter().any(|(l, t)| *t == m && !self.dag.is_ancestor_or_self(l, &w.entry)));
+            if stale && !out.contains(&m) {
+                out.push(m);
+            }
+        }
+        out.sort();
+        out
+    }
+
     /// Sign and append a new entry on top of the current heads.
     pub fn append(&mut self, kind: Kind, public: Public, private: Option<cohort_proto::cbor::Value>) -> Result<EntryId> {
         let epoch = self.current_epoch();
-        let mut h = self.dag.next_header(&self.me, kind, &public, epoch, now_ms());
-        if let Some(body) = private {
-            let ck = self.content_key(&epoch).ok_or_else(|| Error::msg("no content key for the current epoch"))?;
-            entry::seal_private(&mut h, &ck, &body);
+        let key = match private {
+            Some(body) => Some((body, self.content_key(&epoch).ok_or_else(|| Error::msg("no content key for the current epoch"))?)),
+            None => None,
+        };
+        self.push(kind, public, key)
+    }
+
+    /// Append a `Rekey`: its private box is sealed under the content key of
+    /// the epoch it opens (§6.3); the header names the epoch it replaces.
+    pub fn append_rekey(&mut self, public: Public, body: cohort_proto::cbor::Value, new_content_key: [u8; 32]) -> Result<EntryId> {
+        self.push(Kind::Rekey, public, Some((body, new_content_key)))
+    }
+
+    fn push(&mut self, kind: Kind, public: Public, private: Option<(cohort_proto::cbor::Value, [u8; 32])>) -> Result<EntryId> {
+        let mut h = self.dag.next_header(&self.me, kind, &public, self.current_epoch(), now_ms());
+        if let Some((body, key)) = private {
+            entry::seal_private(&mut h, &key, &body);
         }
         let e = Entry::sign(h, &self.signing);
         if e.bytes.len() as u64 > self.state.params.max_entry_size {
             return Err(Error::msg("entry too large"));
         }
         let id = e.id;
+        // Membership and other rare entries: make sure the room accepts the
+        // entry before storing it, so a refused change is never sent to peers.
+        if !matches!(kind, Kind::Content | Kind::Profile | Kind::KeyShare) {
+            let mut dag = self.dag.clone();
+            dag.insert(e.clone())?;
+            let blob_dir = Self::blob_dir(&self.dir);
+            let state = compute_state(&dag, &|id| {
+                std::fs::read(Self::blob_path(&blob_dir, id)).ok().and_then(|b| blob::decode_list(id, &b).ok())
+            });
+            if !state.accepted.contains(&id) {
+                return Err(Error::msg("the room would reject this change (insufficient permissions?)"));
+            }
+        }
         self.add_entry(e)?;
         self.refresh();
         if !self.state.accepted.contains(&id) {

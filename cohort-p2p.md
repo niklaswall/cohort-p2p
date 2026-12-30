@@ -296,7 +296,9 @@ EpochKeys {
 }
 ```
 
-`Rekey` MUST be issued after every `Remove`, after every `Leave`, and after any `RoleChange` that lowers a member below `reader`. It MAY be issued at any other time.
+`Rekey` MUST be issued after every `Remove`, after every `Leave`, and after any `RoleChange` that lowers a member below `reader`. It MAY be issued at any other time. A member's own `Leave` cannot be followed by their own `Rekey`, so another admin or owner issues it; clients SHOULD show admins when a member who should not may still hold the current keys.
+
+The `Rekey`'s private box (`rekey-private`) is sealed under the content key of the epoch it opens. That epoch's ID is the `Rekey`'s own `entry_id`, so the header's `epoch_id` names the epoch being replaced. Wraps go to every active member except equivocators (§6.6); the content key only to members with role ≥ `reader`.
 
 **Concurrent rekeys.** If two `Rekey` entries are concurrent, both epochs are valid, since both distribute keys to all members. The **current epoch** is the epoch of the last valid `Rekey` in total order (§6.5). Writers MUST encrypt new entries under the current epoch as they see it.
 
@@ -712,6 +714,7 @@ I → R  Finish  { sealed_i }
 - **I verifies R** after opening `sealed_r`: `member_id_R` is an active member in I's room state and `sig_R` verifies under that member's current key. If I does not know `member_id_R` (I is behind), I MAY continue **provisionally**. While provisional, I MUST NOT send R anything except `heads`, `get-entries` and `get-range` requests, and MUST NOT serve R any data. Entries are self-authenticating, so syncing from an unverified peer is safe. Once I has caught up, it re-checks `sig_R` (it keeps `TH2`), and closes the session if R still does not verify.
 - **R verifies I** after opening `sealed_i`: either `member_id_I` is an active member and `sig_I` verifies under its current key, or `join` is a `Join` (§9.4) that R accepts per §9.5, whose author is `member_id_I`, and `sig_I` verifies under the `Join`'s `ml_dsa_pk`. R MUST fully verify I before serving anything; there is no provisional mode for R.
 - On failure a peer sends `reject` (in the clear, codes only) or just resets the stream, and MAY temporarily ban the peer.
+- **Losing membership.** A peer MUST end an established session once its room state shows that the other peer is no longer an active member (removed, left, or equivocated, §6.6). A provisional session ends as soon as the initiator's state shows that R was a member and is not any more; an initiator does not start a session with such a peer at all.
 
 **Properties.**
 

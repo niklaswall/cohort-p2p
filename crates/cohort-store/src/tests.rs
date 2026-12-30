@@ -640,3 +640,100 @@ fn conflict_versions_can_be_read_and_resolved() {
     e.make_current(&room, &large, &vs[0].id).unwrap();
     assert_eq!(e.export_entries(&room).unwrap().len(), n);
 }
+
+/// A new device joins `room` through `inviter` and both are synced.
+fn join_room(inviter: &mut Engine, room: &str, role: Role, dir: &Path, name: &str) -> Engine {
+    let inv = inviter.create_invite(room, role, None, None, Vec::new()).unwrap();
+    let mut e = engine(dir);
+    e.create_keystore("some passphrase").unwrap();
+    e.accept_invite(&inv.bytes, &inv.words, Some(name)).unwrap();
+    inviter.ingest_entries(room, &[e.pending_join_entry(room).unwrap()]).unwrap();
+    sync(inviter, &mut e, room);
+    e
+}
+
+/// Exchange all entries both ways (and key shares they trigger).
+fn sync(a: &mut Engine, b: &mut Engine, room: &str) {
+    for _ in 0..2 {
+        b.ingest_entries(room, &a.export_entries(room).unwrap()).unwrap();
+        a.ingest_entries(room, &b.export_entries(room).unwrap()).unwrap();
+    }
+}
+
+fn member_id(e: &Engine, room: &str) -> String {
+    e.members(room).unwrap().into_iter().find(|m| m.is_me).unwrap().id
+}
+
+#[test]
+fn remove_rekey_role_change_and_leave() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut alice = engine(&tmp.path().join("a"));
+    alice.create_keystore("alice passphrase").unwrap();
+    let (room, _) = alice.create_room("R", Some("Alice"), false).unwrap();
+    let mut bob = join_room(&mut alice, &room, Role::Writer, &tmp.path().join("b"), "Bob");
+    let mut carol = join_room(&mut alice, &room, Role::Reader, &tmp.path().join("c"), "Carol");
+    let (bob_id, carol_id) = (member_id(&bob, &room), member_id(&carol, &room));
+    alice.mkdir(&room, "root", "old").unwrap();
+    sync(&mut alice, &mut bob, &room);
+    sync(&mut alice, &mut carol, &room);
+    let row = |e: &Engine, id: &str| e.members(&room).unwrap().into_iter().find(|m| m.id == id).unwrap();
+    assert!(row(&alice, &carol_id).can_remove);
+    assert_eq!(row(&alice, &bob_id).assignable_roles, ["replica", "reader", "writer", "admin", "owner"]);
+    assert!(!row(&bob, &carol_id).can_remove && row(&bob, &carol_id).assignable_roles.is_empty());
+
+    // A writer cannot remove anyone, and nothing is stored when the room would refuse.
+    let n = bob.export_entries(&room).unwrap().len();
+    assert!(bob.remove_member(&room, &carol_id).is_err());
+    assert_eq!(bob.export_entries(&room).unwrap().len(), n);
+    assert!(alice.remove_member(&room, &member_id(&alice, &room)).is_err(), "not yourself");
+
+    // Removing Carol leaves her with the current keys until a rekey.
+    let change = alice.remove_member(&room, &carol_id).unwrap();
+    assert!(change.rekey_needed && change.can_rekey);
+    assert!(row(&alice, &carol_id).stale_key);
+    alice.rekey(&room, true).unwrap();
+    assert!(!row(&alice, &carol_id).stale_key);
+    alice.mkdir(&room, "root", "new").unwrap();
+    sync(&mut alice, &mut bob, &room);
+    sync(&mut alice, &mut carol, &room);
+    let names = |e: &Engine| e.list(&room, "root").unwrap().into_iter().map(|r| r.name).collect::<Vec<_>>();
+    let mut b = names(&bob);
+    b.sort();
+    assert_eq!(b, ["new", "old"], "Bob has the new key and the history");
+    assert_eq!(names(&carol), ["old"], "Carol cannot read what came after her removal");
+    // The keys survive a restart (they were learned from our own wrap).
+    let mut alice = {
+        alice.lock();
+        alice.unlock("alice passphrase").unwrap();
+        alice
+    };
+    assert_eq!(names(&alice).len(), 2);
+
+    // A member who joins after a normal rekey reads the history too.
+    let eve = join_room(&mut alice, &room, Role::Reader, &tmp.path().join("e"), "Eve");
+    assert_eq!(names(&eve).len(), 2);
+
+    // Role changes: Bob becomes admin, cannot touch the owner, and is lowered to replica.
+    alice.set_member_role(&room, &bob_id, Role::Admin).unwrap();
+    sync(&mut alice, &mut bob, &room);
+    assert_eq!(bob.rooms()[0].role.as_deref(), Some("admin"));
+    assert!(bob.remove_member(&room, &member_id(&alice, &room)).is_err());
+    assert!(alice.leave_room(&room).is_err(), "the last owner cannot leave");
+    let change = alice.set_member_role(&room, &bob_id, Role::Replica).unwrap();
+    assert!(change.rekey_needed, "a replica must not keep the content key");
+    alice.rekey(&room, false).unwrap();
+    assert!(!alice.members(&room).unwrap().iter().any(|m| m.stale_key));
+    alice.mkdir(&room, "root", "after clean rekey").unwrap();
+
+    // A member who joins after the clean rekey cannot read older content.
+    let mut dave = join_room(&mut alice, &room, Role::Reader, &tmp.path().join("d"), "Dave");
+    assert_eq!(names(&dave), ["after clean rekey"]);
+
+    // Dave leaves: his entry ends his membership, and his keys are stale for the others.
+    let dave_id = member_id(&dave, &room);
+    dave.leave_room(&room).unwrap();
+    assert_eq!(dave.rooms()[0].role, None);
+    sync(&mut alice, &mut dave, &room);
+    assert_eq!(row(&alice, &dave_id).status, "left");
+    assert!(row(&alice, &dave_id).stale_key);
+}

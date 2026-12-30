@@ -42,7 +42,10 @@ export interface InviteInfo { room_id: string; room_name: string | null; role: s
 export interface MemberRow {
   id: string; display_name: string | null; device_name: string | null; role: string;
   status: "active" | "removed" | "left"; is_me: boolean; recovery: boolean;
+  can_remove: boolean; assignable_roles: string[]; stale_key: boolean; equivocated: boolean;
 }
+/** After a membership change: whether keys should be rotated (D47). */
+export interface MemberChange { rekey_needed: boolean; can_rekey: boolean }
 
 export interface NetInfo {
   roomId: string; peers: number; sessions: number; syncing: boolean; fetchingBlobs: number;
@@ -118,6 +121,11 @@ export const api = {
   setRoomPorts: (room: string, ports: RoomPorts) => invoke<void>("set_room_ports", { room, ports }),
   listMembers: (room: string) => invoke<MemberRow[]>("list_members", { room }),
   setDisplayName: (room: string, name: string) => invoke<void>("set_display_name", { room, name }),
+  removeMember: (room: string, member: string) => invoke<MemberChange>("remove_member", { room, member }),
+  setMemberRole: (room: string, member: string, role: string) => invoke<MemberChange>("set_member_role", { room, member, role }),
+  rekey: (room: string, historyLink: boolean) => invoke<void>("rekey", { room, historyLink }),
+  leaveRoom: (room: string) => invoke<string>("leave_room", { room }),
+  leaveAcknowledged: (room: string, entry: string) => invoke<boolean>("leave_acknowledged", { room, entry }),
 };
 
 // ------------------------------------------------------------ formatting

@@ -9,10 +9,10 @@ use crate::keystore::{EpochSecret, Keystore, PendingJoin, RoomSecrets};
 use crate::room::Room;
 use cohort_proto::cbor;
 use cohort_proto::crypto::{self, Argon2Params, KemKey, SigningKey};
-use cohort_proto::entry::{self, Entry, EpochKeys, GenesisPrivate, Header, KeyWrap, MemberKeys, Public};
+use cohort_proto::entry::{self, Entry, EpochKeys, GenesisPrivate, Header, KeyWrap, MemberKeys, Public, RekeyPrivate};
 use cohort_proto::invite::{self, InvitePayload};
 use cohort_proto::tree::{self, normalize_name, Node, Op, OpCtx, Tree};
-use cohort_proto::types::{BlobId, Id32, Kind, MemberId, NodeId, Role, RoomParams, VersionId, ROOT_NODE, ZERO32};
+use cohort_proto::types::{BlobId, EntryId, Id32, Kind, MemberId, NodeId, Role, RoomParams, VersionId, ROOT_NODE, ZERO32};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -124,6 +124,24 @@ pub struct MemberRow {
     pub status: String,
     pub is_me: bool,
     pub recovery: bool,
+    /// We may remove this member (§5.1).
+    pub can_remove: bool,
+    /// Roles we may give this member, including the current one; empty if
+    /// we may not change it.
+    pub assignable_roles: Vec<String>,
+    /// May still hold the current keys although it should not: rotate keys (§6.3).
+    pub stale_key: bool,
+    /// Signed conflicting key updates (§6.6): treated as removed.
+    pub equivocated: bool,
+}
+
+/// Result of a membership change.
+#[derive(Serialize, Clone, Debug)]
+pub struct MemberChange {
+    /// Some members may still hold the current keys: the caller should offer
+    /// to rotate them (D47).
+    pub rekey_needed: bool,
+    pub can_rekey: bool,
 }
 
 #[derive(Serialize, Clone, Debug)]
@@ -186,6 +204,10 @@ pub fn id_hex(b: &[u8]) -> String {
 
 pub fn parse_room_id(s: &str) -> Result<Id32> {
     hex::decode(s).ok().and_then(|v| v.try_into().ok()).ok_or_else(|| Error::msg("bad room id"))
+}
+
+pub fn parse_entry_id(s: &str) -> Result<EntryId> {
+    hex::decode(s).ok().and_then(|v| v.try_into().ok()).ok_or_else(|| Error::msg("bad entry id"))
 }
 
 pub fn parse_node_id(s: &str) -> Result<NodeId> {
@@ -1284,7 +1306,7 @@ impl Engine {
         let nonce: [u8; 32] = crypto::random();
         let mut wraps = Vec::new();
         for m in r.state.members.values() {
-            if m.status != cohort_proto::chain::Status::Active || have.contains(&m.id) {
+            if m.status != cohort_proto::chain::Status::Active || have.contains(&m.id) || r.state.equivocators.contains(&m.id) {
                 continue;
             }
             let content = if m.role >= Role::Reader && my_role >= Role::Reader { secret.content } else { None };
@@ -1307,12 +1329,16 @@ impl Engine {
     pub fn members(&self, room: &str) -> Result<Vec<MemberRow>> {
         use cohort_proto::chain::Status;
         let r = self.room(room)?;
+        let stale = r.stale_key_holders();
+        let me = r.state.role_of(&r.me);
         let mut out: Vec<MemberRow> = r
             .state
             .members
             .values()
             .map(|m| {
                 let (display_name, device_name) = r.names.get(&m.id).cloned().unwrap_or_default();
+                let equivocated = r.state.equivocators.contains(&m.id);
+                let active = m.status == Status::Active && !equivocated;
                 MemberRow {
                     id: id_hex(&m.id),
                     display_name,
@@ -1326,11 +1352,122 @@ impl Engine {
                     .into(),
                     is_me: m.id == r.me,
                     recovery: m.recovery,
+                    can_remove: active
+                        && m.id != r.me
+                        && me >= Some(Role::Admin)
+                        && (Some(m.role) < me || me == Some(Role::Owner)),
+                    assignable_roles: if active && m.id != r.me {
+                        Self::assignable(me, m.role).into_iter().map(|r| r.name().to_string()).collect()
+                    } else {
+                        Vec::new()
+                    },
+                    stale_key: stale.contains(&m.id),
+                    equivocated,
                 }
             })
             .collect();
         out.sort_by(|a, b| (a.status != "active", &a.id).cmp(&(b.status != "active", &b.id)));
         Ok(out)
+    }
+
+    /// Roles that a member with role `me` may give to a member with role
+    /// `target` (§5.1; the chain's grant and reduction rules).
+    fn assignable(me: Option<Role>, target: Role) -> Vec<Role> {
+        let Some(me) = me.filter(|r| *r >= Role::Admin) else { return Vec::new() };
+        if !(target < me || me == Role::Owner) {
+            return Vec::new();
+        }
+        [Role::Replica, Role::Reader, Role::Writer, Role::Admin, Role::Owner].into_iter().filter(|r| *r <= me).collect()
+    }
+
+    fn other_member(r: &Room, member: &str) -> Result<cohort_proto::chain::Member> {
+        let id: MemberId = hex::decode(member).ok().and_then(|v| v.try_into().ok()).ok_or_else(|| Error::msg("bad member id"))?;
+        if id == r.me {
+            return Err(Error::msg("use Leave to end your own membership"));
+        }
+        r.state
+            .members
+            .get(&id)
+            .filter(|m| m.status == cohort_proto::chain::Status::Active && !r.state.equivocators.contains(&m.id))
+            .cloned()
+            .ok_or_else(|| Error::msg("not an active member"))
+    }
+
+    fn member_change(r: &Room) -> MemberChange {
+        MemberChange {
+            rekey_needed: !r.stale_key_holders().is_empty(),
+            can_rekey: r.state.role_of(&r.me) >= Some(Role::Admin) && r.content_key(&r.current_epoch()).is_some(),
+        }
+    }
+
+    /// Remove a member (§6.6). Keys are rotated separately (D47).
+    pub fn remove_member(&mut self, room: &str, member: &str) -> Result<MemberChange> {
+        let r = self.room_mut(room)?;
+        let m = Self::other_member(r, member)?;
+        let me = r.state.role_of(&r.me);
+        if !(me >= Some(Role::Admin) && (Some(m.role) < me || me == Some(Role::Owner))) {
+            return Err(Error::msg(format!("you cannot remove a member with the {} role", m.role.name())));
+        }
+        r.append(Kind::Remove, Public::Remove { target: m.id }, None)?;
+        Ok(Self::member_change(r))
+    }
+
+    /// Give a member another role (§5.1, §6.6).
+    pub fn set_member_role(&mut self, room: &str, member: &str, role: Role) -> Result<MemberChange> {
+        let r = self.room_mut(room)?;
+        let m = Self::other_member(r, member)?;
+        if !Self::assignable(r.state.role_of(&r.me), m.role).contains(&role) {
+            return Err(Error::msg(format!("you cannot give this member the {} role", role.name())));
+        }
+        if role != m.role {
+            r.append(Kind::RoleChange, Public::RoleChange { target: m.id, role }, None)?;
+        }
+        Ok(Self::member_change(r))
+    }
+
+    /// Publish a `Leave` (§6.3) and return its entry ID. Refused for the last
+    /// owner apart from the recovery owner (D48). The caller deletes the room's
+    /// data once a peer has the entry.
+    pub fn leave_room(&mut self, room: &str) -> Result<EntryId> {
+        let r = self.room_mut(room)?;
+        let me = r.state.members.get(&r.me).filter(|m| m.status == cohort_proto::chain::Status::Active);
+        let Some(me) = me else { return Err(Error::msg("you are not a member of this room any more")) };
+        let other_owners = r
+            .state
+            .members
+            .values()
+            .filter(|m| m.id != r.me && m.status == cohort_proto::chain::Status::Active && m.role == Role::Owner && !m.recovery)
+            .count();
+        if me.role == Role::Owner && !me.recovery && other_owners == 0 {
+            return Err(Error::msg("you are the room's last owner: make another member owner before you leave"));
+        }
+        r.append(Kind::Leave, Public::Leave, None)
+    }
+
+    /// Open a new epoch with fresh keys for all active members (§6.3, D47).
+    /// `history_link = false` is a clean rekey: members who join later cannot
+    /// read older content (§4.2).
+    pub fn rekey(&mut self, room: &str, history_link: bool) -> Result<()> {
+        let r = self.room_mut(room)?;
+        require(r.state.role_of(&r.me), Role::Admin, "rotate the room's keys")?;
+        let old = r.current_epoch();
+        let old_key = r.content_key(&old).ok_or_else(|| Error::msg("this device does not have the room's current key"))?;
+        let keys = EpochKeys { swarm_key: crypto::random(), content_key: Some(crypto::random()) };
+        let nonce: [u8; 32] = crypto::random();
+        let mut wraps = Vec::new();
+        for m in r.state.members.values() {
+            if m.status != cohort_proto::chain::Status::Active || r.state.equivocators.contains(&m.id) {
+                continue;
+            }
+            let k = EpochKeys { swarm_key: keys.swarm_key, content_key: keys.content_key.filter(|_| m.role >= Role::Reader) };
+            wraps.push(KeyWrap::wrap(m.id, &m.keys.kem_ek, &r.id, &nonce, &k)?);
+        }
+        wraps.sort_by_key(|w| w.recipient);
+        let private = RekeyPrivate { prev_epoch: old, prev_content_key: history_link.then_some(old_key) };
+        let public = Public::Rekey { rekey_nonce: nonce, history_link, wraps };
+        r.append_rekey(public, private.to_value(), keys.content_key.unwrap())?;
+        // The new keys were learned from our own wrap; persist them.
+        self.sync_keys()
     }
 
     /// Set this device's display name in a room and publish it (§6.9).

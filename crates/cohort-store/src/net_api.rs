@@ -142,10 +142,25 @@ impl Engine {
     }
 
     /// Current ML-DSA key of an active member, for session verification.
+    /// Equivocating members count as removed (§6.6).
     pub fn member_key(&self, room: &Id32, member: &MemberId) -> Option<Vec<u8>> {
         let r = self.room_ref(room).ok()?;
         let m = r.state.members.get(member)?;
-        (m.status == Status::Active).then(|| m.keys.dsa_pk.clone())
+        (m.status == Status::Active && !r.state.equivocators.contains(member)).then(|| m.keys.dsa_pk.clone())
+    }
+
+    /// Whether our chain shows that `member` was a member and is not any more
+    /// (removed, left, or equivocated). Unknown members are not inactive: we
+    /// may just be behind (§10.3).
+    pub fn member_inactive(&self, room: &Id32, member: &MemberId) -> bool {
+        self.room_ref(room).is_ok_and(|r| {
+            r.state.members.get(member).is_some_and(|m| m.status != Status::Active || r.state.equivocators.contains(member))
+        })
+    }
+
+    /// Whether `entry` is `head` or one of its ancestors (both known here).
+    pub fn is_ancestor_or_self(&self, room: &Id32, entry: &EntryId, head: &EntryId) -> bool {
+        self.room_ref(room).is_ok_and(|r| r.dag.contains(head) && r.dag.is_ancestor_or_self(entry, head))
     }
 
     /// Validate and commit a `Join` presented in a session (§10.3, §9.5).

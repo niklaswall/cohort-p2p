@@ -31,7 +31,7 @@ pub enum Inserted {
 }
 
 /// The entry DAG of one room. Only structurally valid entries are stored.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Dag {
     room_id: Option<Id32>,
     max_entry_size: usize,

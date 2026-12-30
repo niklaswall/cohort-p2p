@@ -275,6 +275,12 @@ struct Sess {
     used_nonces: Mutex<HashSet<[u8; 32]>>,
     /// Peer records go only to peers we verified (§10.6); sent once per session.
     records_sent: AtomicBool,
+    /// The heads the peer announced last.
+    heads: Mutex<Vec<EntryId>>,
+    /// Ends the session, e.g. once the peer is no longer a member.
+    kill: tokio::sync::Notify,
+    /// The peer failed a membership check once; the next failure ends the session.
+    doomed: AtomicBool,
 }
 
 struct Shared {
@@ -310,6 +316,9 @@ struct Shared {
 
 /// Handle to a running room node. Dropping it does not stop the node; call
 /// [`RoomNode::shutdown`].
+/// A handle to one room's node. Clones share the node; it stops on
+/// [`RoomNode::shutdown`], not when a handle is dropped.
+#[derive(Clone)]
 pub struct RoomNode {
     pub peer_id: PeerId,
     cmd: mpsc::UnboundedSender<Cmd>,
@@ -419,7 +428,10 @@ impl Shared {
 
     /// One request/response over a fresh data stream (§11.2).
     async fn request(self: &Arc<Self>, peer: PeerId, sess: &Sess, m: &Msg) -> Result<Msg, String> {
-        let mut s = self.control.clone().open_stream(peer, DATA_PROTOCOL).await.map_err(err)?;
+        let mut s = timeout(REQUEST_TIMEOUT, self.control.clone().open_stream(peer, DATA_PROTOCOL))
+            .await
+            .map_err(|_| "opening a stream timed out".to_string())?
+            .map_err(err)?;
         let nonce: [u8; 32] = crypto::random();
         let (mut send, mut recv) = sess.session.stream(&nonce, true);
         let fut = async {
@@ -452,6 +464,13 @@ impl Shared {
             sess.verified.store(true, Ordering::Relaxed);
             self.send_records(sess).await;
         }
+    }
+
+    /// Whether our chain shows that the peer stopped being a member.
+    async fn peer_inactive(self: &Arc<Self>, claim: &PeerClaim) -> bool {
+        let room_id = self.ident().room_id;
+        let m = claim.member_id;
+        self.eng(move |e, _| e.member_inactive(&room_id, &m)).await
     }
 
     /// Store records, flood the new ones to our other peers (§10.6), and dial
@@ -748,6 +767,15 @@ impl RoomNode {
     pub fn status(&self) -> NodeStatus {
         self.shared.update_counts();
         self.shared.status.lock().unwrap().clone()
+    }
+
+    /// Whether a verified peer has announced `entry` or a descendant of it
+    /// among its heads, i.e. it has stored the entry.
+    pub async fn acknowledged(&self, entry: EntryId) -> bool {
+        let sh = &self.shared;
+        let heads: Vec<EntryId> = sh.verified_sessions().iter().flat_map(|(_, s)| s.heads.lock().unwrap().clone()).collect();
+        let room_id = sh.ident().room_id;
+        sh.eng(move |e, _| heads.iter().any(|h| e.is_ancestor_or_self(&room_id, &entry, h))).await
     }
 
     /// Our peer id and addresses for an invite's bootstrap list (§9.3).
@@ -1097,6 +1125,9 @@ async fn run_initiator(sh: &Arc<Shared>, peer: PeerId) -> Result<(), String> {
         ini.finish(&accept, &ident.room_id, &signer, &ident.member_id, ident.join.as_deref()).map_err(err)?;
     write_frame(&mut s, &finish).await.map_err(err)?;
     let verified = sh.verify_claim(&claim).await;
+    if !verified && sh.peer_inactive(&claim).await {
+        return Err("peer is no longer a member".into());
+    }
     run_session(sh, peer, s, session, claim, verified).await
 }
 
@@ -1163,6 +1194,9 @@ async fn run_session(
         tx: tx.clone(),
         used_nonces: Mutex::new(HashSet::new()),
         records_sent: AtomicBool::new(false),
+        heads: Mutex::new(Vec::new()),
+        kill: tokio::sync::Notify::new(),
+        doomed: AtomicBool::new(false),
     });
     sh.sessions.lock().unwrap().entry(peer).or_default().push(sess.clone());
     sh.update_counts();
@@ -1185,9 +1219,12 @@ async fn run_session(
 
     let mut first = true;
     let res = loop {
-        let frame = match read_frame(&mut rd).await {
-            Ok(f) => f,
-            Err(_) => break Ok(()),
+        let frame = tokio::select! {
+            f = read_frame(&mut rd) => match f {
+                Ok(f) => f,
+                Err(_) => break Ok(()),
+            },
+            _ = sess.kill.notified() => break Ok(()),
         };
         let pt = match recv_c.open(&frame) {
             Ok(p) => p,
@@ -1203,6 +1240,7 @@ async fn run_session(
         first = false;
         match Msg::decode(&pt) {
             Ok(Msg::Heads { heads, max_depth, count }) => {
+                *sess.heads.lock().unwrap() = heads.clone();
                 let room_id = sh.ident().room_id;
                 let hs = heads.clone();
                 let unknown = sh.eng(move |e, _| hs.iter().any(|h| !e.has_entry(&room_id, h))).await;
@@ -1413,6 +1451,24 @@ async fn poll(sh: &Arc<Shared>) {
             sh.broadcast(&Msg::Heads { heads, max_depth, count });
         }
     }
+    // Sessions with peers that stopped being members (removed, left, or
+    // equivocated) end (§6.6). Only on the second check, so that what we
+    // queued for the peer (such as heads that confirm its Leave) goes out.
+    // Provisional sessions end once our chain shows the peer is not a member
+    // any more (§10.3).
+    if tick % 5 == 0 {
+        let all: Vec<Arc<Sess>> = sh.sessions.lock().unwrap().values().flatten().cloned().collect();
+        for s in all {
+            let gone = if s.verified.load(Ordering::Relaxed) {
+                !sh.verify_claim(&s.claim).await
+            } else {
+                sh.peer_inactive(&s.claim).await
+            };
+            if gone && s.doomed.swap(true, Ordering::Relaxed) {
+                s.kill.notify_one();
+            }
+        }
+    }
     // Provisional sessions (initiator side) re-check the peer.
     let provisional: Vec<Arc<Sess>> = sh
         .sessions
@@ -1437,12 +1493,21 @@ async fn poll(sh: &Arc<Shared>) {
     if tick % 10 == 0 {
         let room_id = sh.ident().room_id;
         let stuck = sh.ident().pending() || !sh.eng(move |e, _| e.missing_parents(&room_id).is_empty()).await;
+        let sessions: Vec<(PeerId, Arc<Sess>)> =
+            sh.sessions.lock().unwrap().iter().flat_map(|(p, v)| v.iter().map(move |x| (*p, x.clone()))).collect();
         if stuck {
-            let sessions: Vec<(PeerId, Arc<Sess>)> =
-                sh.sessions.lock().unwrap().iter().flat_map(|(p, v)| v.iter().map(move |x| (*p, x.clone()))).collect();
             if !sessions.is_empty() {
                 let (peer, sess) = sessions[(tick / 10) as usize % sessions.len()].clone();
                 spawn_sync(sh, peer, sess, (Vec::new(), 0, u64::MAX));
+            }
+        } else {
+            // A peer announced heads we still lack (its sync failed): try again.
+            for (peer, sess) in sessions {
+                let heads = sess.heads.lock().unwrap().clone();
+                let hs = heads.clone();
+                if !heads.is_empty() && sh.eng(move |e, _| hs.iter().any(|h| !e.has_entry(&room_id, h))).await {
+                    spawn_sync(sh, peer, sess, (heads, 0, 0));
+                }
             }
         }
     }

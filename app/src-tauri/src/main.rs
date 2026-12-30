@@ -1,7 +1,7 @@
 // Cohort desktop client: Tauri commands around `cohort_store::Engine`.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-use cohort_store::engine::{DirNode, FileRow, InviteInfo, MemberRow, RoomSettingsChange, RoomSettingsInfo, RoomStatus, RoomSummary, SearchHit, VersionRow};
+use cohort_store::engine::{DirNode, FileRow, InviteInfo, MemberChange, MemberRow, RoomSettingsChange, RoomSettingsInfo, RoomStatus, RoomSummary, SearchHit, VersionRow};
 use cohort_store::files::{prepare_import, run_export, Progress};
 use cohort_store::{Engine, Role};
 use serde::Serialize;
@@ -579,14 +579,7 @@ fn create_invite(
     ttl_days: Option<u64>,
     save_path: String,
 ) -> CmdResult<InviteResult> {
-    let role = match role.as_str() {
-        "replica" => Role::Replica,
-        "reader" => Role::Reader,
-        "writer" => Role::Writer,
-        "admin" => Role::Admin,
-        "owner" => Role::Owner,
-        _ => return Err("unknown role".into()),
-    };
+    let role = parse_role(&role)?;
     // Our current addresses go into the invite so the invitee can reach us (§9.3).
     let bootstrap: Vec<_> = state.net.lock().unwrap().get(&room).map(|n| n.bootstrap_entry()).into_iter().collect();
     let inv = state.engine.lock().unwrap().create_invite(&room, role, label.as_deref(), ttl_days, bootstrap).map_err(err)?;
@@ -655,6 +648,64 @@ fn forget_pending(state: State<AppState>, room: String) -> CmdResult<()> {
         n.shutdown();
     }
     state.engine.lock().unwrap().forget_pending(&room).map_err(err)
+}
+
+fn parse_role(role: &str) -> CmdResult<Role> {
+    Ok(match role {
+        "replica" => Role::Replica,
+        "reader" => Role::Reader,
+        "writer" => Role::Writer,
+        "admin" => Role::Admin,
+        "owner" => Role::Owner,
+        _ => return Err("unknown role".into()),
+    })
+}
+
+#[tauri::command]
+fn remove_member(app: AppHandle, state: State<AppState>, room: String, member: String) -> CmdResult<MemberChange> {
+    let c = state.engine.lock().unwrap().remove_member(&room, &member).map_err(err)?;
+    let _ = app.emit("room-changed", &room);
+    Ok(c)
+}
+
+#[tauri::command]
+fn set_member_role(app: AppHandle, state: State<AppState>, room: String, member: String, role: String) -> CmdResult<MemberChange> {
+    let c = state.engine.lock().unwrap().set_member_role(&room, &member, parse_role(&role)?).map_err(err)?;
+    let _ = app.emit("room-changed", &room);
+    Ok(c)
+}
+
+#[tauri::command]
+async fn rekey(app: AppHandle, state: State<'_, AppState>, room: String, history_link: bool) -> CmdResult<()> {
+    let (engine, id) = (state.engine.clone(), room.clone());
+    tauri::async_runtime::spawn_blocking(move || engine.lock().unwrap().rekey(&id, history_link).map_err(err)).await.map_err(err)??;
+    let _ = app.emit("room-changed", &room);
+    Ok(())
+}
+
+/// Publish a Leave (D48). Returns its entry ID; the UI then waits for
+/// [`leave_acknowledged`] and deletes the room's data with [`delete_room`].
+#[tauri::command]
+async fn leave_room(app: AppHandle, state: State<'_, AppState>, room: String) -> CmdResult<String> {
+    let (opened, id) = (state.opened.clone(), room.clone());
+    let unsaved = tauri::async_runtime::spawn_blocking(move || opened.unsaved(Some(&id))).await.map_err(err)?;
+    if let Some(name) = unsaved.first() {
+        return Err(format!("“{name}” from this room is still open or has changes that were not uploaded; close it first"));
+    }
+    let entry = state.engine.lock().unwrap().leave_room(&room).map_err(err)?;
+    let _ = app.emit("room-changed", &room);
+    Ok(cohort_store::engine::id_hex(&entry))
+}
+
+/// Whether a member's device has stored our Leave.
+#[tauri::command]
+async fn leave_acknowledged(state: State<'_, AppState>, room: String, entry: String) -> CmdResult<bool> {
+    let entry = cohort_store::engine::parse_entry_id(&entry).map_err(err)?;
+    let node = state.net.lock().unwrap().get(&room).cloned();
+    match node {
+        Some(n) => Ok(n.acknowledged(entry).await),
+        None => Ok(false),
+    }
 }
 
 /// Delete a room from this device: stop everything that uses it, then remove
@@ -762,6 +813,11 @@ fn main() {
             delete_room,
             room_settings,
             update_room_settings,
+            remove_member,
+            set_member_role,
+            rekey,
+            leave_room,
+            leave_acknowledged,
             list_members,
             set_display_name,
             net_status,
