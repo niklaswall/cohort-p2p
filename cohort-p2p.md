@@ -309,7 +309,7 @@ EpochKeys {
 Validation happens in two phases.
 
 **Phase 1: structural** (per entry, independent of other state):
-1. Decodes as canonical CBOR. Size ≤ `max_entry_size` (default 1 MiB).
+1. Decodes as canonical CBOR. Size ≤ `max_entry_size` from genesis (default 1 MiB, §6.10).
 2. `room_id` matches (or the entry is a well-formed genesis).
 3. `depth` is consistent with the parents (checked once the parents are present).
 4. The signature verifies under the author's ML-DSA key **for this `seq`**:
@@ -402,9 +402,12 @@ A member publishes their own display name and device name with a `Profile` entry
 
 An owner changes the room's parameters, name, or description with a `RoomSettings` entry. The public body is a complete `room-params`; the optional private box holds `room-info-private`, encrypted under the author's current epoch.
 
-- Parameters: the latest accepted `RoomSettings` in total order replaces all parameters. An entry that only renames the room therefore repeats the current parameters.
-- Name and description: the latest accepted `RoomSettings` in total order that sets a field wins. An absent field (or an absent private box) keeps the previous value, which starts from `genesis-private`.
-- The room name is 1–255 bytes of NFC text with no control characters. Readers ignore a name that violates this.
+- Parameters: the latest accepted `RoomSettings` in total order replaces all parameters. An entry that only renames the room therefore repeats the current parameters. If two owners change different parameters concurrently, the entry that sorts later undoes the other change (accepted, D42).
+- `max_entry_size` is fixed by genesis, because peers decode entries with it (§6.4). Writers MUST repeat the genesis value; readers ignore any other value.
+- Clients SHOULD keep the chunking parameters fixed as well. Changing them is valid but only reduces deduplication.
+- Name and description: the latest accepted `RoomSettings` in total order that sets a field wins. An absent field (or an absent private box) keeps the previous value, which starts from `genesis-private`. An empty description removes it.
+- The room name is 1–255 bytes of NFC text with no control characters. The description is at most 1024 bytes of NFC text with no control characters other than line feed. Readers ignore a value that violates this.
+- Every member, including replicas, can read the parameters.
 - Replicas cannot read the name. Clients without the content key show a placeholder (for example a short room ID prefix).
 
 ---

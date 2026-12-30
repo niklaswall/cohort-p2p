@@ -24,6 +24,8 @@ pub struct Room {
     pub state: RoomState,
     pub tree: Tree,
     pub name: String,
+    /// Room description (genesis, then the latest RoomSettings that sets it).
+    pub description: Option<String>,
     pub me: MemberId,
     signing: SigningKey,
     kems: Vec<KemKey>,
@@ -110,6 +112,7 @@ impl Room {
             state: RoomState::default(),
             tree: Tree::new(),
             name: String::new(),
+            description: None,
             me: signing.member_id(),
             signing,
             kems,
@@ -241,7 +244,7 @@ impl Room {
         }
         self.tree = tree;
         self.undecryptable = undecryptable;
-        self.name = self.compute_name();
+        (self.name, self.description) = self.compute_info();
         self.names = self.compute_member_names();
     }
 
@@ -265,27 +268,36 @@ impl Room {
         names
     }
 
-    fn compute_name(&self) -> String {
-        let mut name = None;
+    /// Room name and description (§6.10): genesis, then for each field the
+    /// latest accepted RoomSettings that sets it.
+    fn compute_info(&self) -> (String, Option<String>) {
+        let (mut name, mut description) = (None, None);
         if let Some(g) = self.dag.get(&self.id) {
             if let Some(ck) = self.content_key(&self.id) {
                 if let Ok(Some(v)) = g.open_private(&ck) {
-                    name = GenesisPrivate::from_value(&v).ok().map(|p| p.room_name);
+                    if let Ok(p) = GenesisPrivate::from_value(&v) {
+                        name = Some(p.room_name);
+                        description = p.description;
+                    }
                 }
             }
         }
         for e in self.dag.ordered().filter(|e| e.kind() == Kind::RoomSettings && self.state.accepted.contains(&e.id)) {
             if let Some(ck) = self.content_key(&e.header.epoch_id) {
                 if let Ok(Some(v)) = e.open_private(&ck) {
-                    if let Ok((Some(n), _)) = entry::room_info_from_value(&v) {
-                        if entry::valid_room_name(&n) {
+                    if let Ok((n, d)) = entry::room_info_from_value(&v) {
+                        if let Some(n) = n.filter(|n| entry::valid_room_name(n)) {
                             name = Some(n);
+                        }
+                        if let Some(d) = d.filter(|d| entry::valid_room_description(d)) {
+                            description = Some(d);
                         }
                     }
                 }
             }
         }
-        name.unwrap_or_else(|| format!("Room {}", &hex::encode(self.id)[..8]))
+        let name = name.unwrap_or_else(|| format!("Room {}", &hex::encode(self.id)[..8]));
+        (name, description.filter(|d| !d.is_empty() && entry::valid_room_description(d)))
     }
 
     /// Sign and append a new entry on top of the current heads.

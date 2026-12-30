@@ -69,6 +69,7 @@ impl T {
             Public::Content { .. } => Kind::Content,
             Public::InviteRevoke { .. } => Kind::InviteRevoke,
             Public::Profile => Kind::Profile,
+            Public::RoomSettings(_) => Kind::RoomSettings,
             _ => unimplemented!(),
         };
         let parents = parents.unwrap_or_else(|| self.dag.heads());
@@ -320,4 +321,22 @@ fn profile_rules() {
     // Profile values are bounded.
     let long = "x".repeat(129);
     assert!(entry::profile_from_value(&entry::profile_to_value(Some(&long), None)).is_err());
+}
+
+#[test]
+fn room_settings_replace_params_except_max_entry_size() {
+    // §6.10: owners only; all parameters are replaced, max_entry_size stays the genesis value.
+    let o = Who::new();
+    let a = Who::new();
+    let mut t = T::genesis(&o, None);
+    let i = t.invite(&o, Role::Admin, None);
+    t.join(&a, i, None);
+    let genesis = t.state().params;
+    let changed = RoomParams { retention_days: 7, invite_ttl_days: 3, max_entry_size: 4 * 1_048_576, ..genesis.clone() };
+    let by_admin = t.add(&a, Public::RoomSettings(RoomParams { retention_days: 1, ..genesis.clone() }), None);
+    let by_owner = t.add(&o, Public::RoomSettings(changed.clone()), None);
+    let s = t.state();
+    assert!(s.rejected.contains(&by_admin));
+    assert!(s.accepted.contains(&by_owner));
+    assert_eq!(s.params, RoomParams { max_entry_size: genesis.max_entry_size, ..changed });
 }

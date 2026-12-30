@@ -3,6 +3,13 @@ import { invoke } from "@tauri-apps/api/core";
 
 export interface AppInfo { keystoreExists: boolean; unlocked: boolean; dataDir: string; downloadDir: string }
 export interface RoomSummary { id: string; name: string; role: string | null; pending: boolean; members: number }
+/** A room's settings (§6.10). Name and description are unknown when not `readable`. */
+export interface RoomSettingsInfo {
+  readable: boolean; name: string; description: string | null; retention_days: number; invite_ttl_days: number;
+  cdc_min: number; cdc_avg: number; cdc_max: number; max_entry_size: number; can_edit: boolean;
+}
+/** Only the fields that are set change; an empty description removes it. */
+export interface RoomSettingsChange { name?: string; description?: string; retention_days?: number; invite_ttl_days?: number }
 export interface DirNode { id: string; name: string; children: DirNode[] }
 export interface FileRow {
   id: string; name: string; is_dir: boolean; size: number | null;
@@ -91,7 +98,8 @@ export const api = {
     invoke<string>("accept_invite", { path, words, displayName }),
   forgetPending: (room: string) => invoke<void>("forget_pending", { room }),
   deleteRoom: (room: string) => invoke<void>("delete_room", { room }),
-  renameRoom: (room: string, name: string) => invoke<void>("rename_room", { room, name }),
+  roomSettings: (room: string) => invoke<RoomSettingsInfo>("room_settings", { room }),
+  updateRoomSettings: (room: string, change: RoomSettingsChange) => invoke<void>("update_room_settings", { room, change }),
   netStatus: () => invoke<NetInfo[]>("net_status"),
   dial: (room: string, addr: string) => invoke<void>("dial", { room, addr }),
   getNetSettings: () => invoke<NetSettings>("get_net_settings"),

@@ -9,6 +9,7 @@
   let role = $state("writer");
   let label = $state("");
   let ttl = $state(30);
+  $effect(() => { api.roomSettings(room).then((s) => { ttl = s.invite_ttl_days; }).catch(() => {}); });
   let busy = $state(false);
   let error = $state("");
   let result = $state<{ words: string; expiresAt: number; path: string } | null>(null);

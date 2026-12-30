@@ -1,7 +1,7 @@
 // Cohort desktop client: Tauri commands around `cohort_store::Engine`.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-use cohort_store::engine::{DirNode, FileRow, InviteInfo, MemberRow, RoomStatus, RoomSummary, SearchHit};
+use cohort_store::engine::{DirNode, FileRow, InviteInfo, MemberRow, RoomSettingsChange, RoomSettingsInfo, RoomStatus, RoomSummary, SearchHit};
 use cohort_store::files::{prepare_import, run_export, Progress};
 use cohort_store::{Engine, Role};
 use serde::Serialize;
@@ -607,9 +607,15 @@ fn set_display_name(state: State<AppState>, room: String, name: String) -> CmdRe
 }
 
 #[tauri::command]
-fn rename_room(app: AppHandle, state: State<AppState>, room: String, name: String) -> CmdResult<()> {
-    state.engine.lock().unwrap().rename_room(&room, &name).map_err(err)?;
-    let _ = app.emit("room-changed", &room);
+fn room_settings(state: State<AppState>, room: String) -> CmdResult<RoomSettingsInfo> {
+    state.engine.lock().unwrap().room_settings(&room).map_err(err)
+}
+
+#[tauri::command]
+fn update_room_settings(app: AppHandle, state: State<AppState>, room: String, change: RoomSettingsChange) -> CmdResult<()> {
+    if state.engine.lock().unwrap().update_room_settings(&room, &change).map_err(err)? {
+        let _ = app.emit("room-changed", &room);
+    }
     Ok(())
 }
 
@@ -720,7 +726,8 @@ fn main() {
             accept_invite,
             forget_pending,
             delete_room,
-            rename_room,
+            room_settings,
+            update_room_settings,
             list_members,
             set_display_name,
             net_status,

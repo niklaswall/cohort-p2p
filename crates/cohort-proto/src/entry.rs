@@ -566,6 +566,12 @@ pub fn valid_room_name(s: &str) -> bool {
     use unicode_normalization::UnicodeNormalization;
     !s.is_empty() && s.len() <= 255 && !s.chars().any(char::is_control) && s.nfc().eq(s.chars())
 }
+/// A room description is at most 1024 bytes of NFC text without control
+/// characters other than line feeds. Empty means none (§6.10).
+pub fn valid_room_description(s: &str) -> bool {
+    use unicode_normalization::UnicodeNormalization;
+    s.len() <= 1024 && !s.chars().any(|c| c.is_control() && c != '\n') && s.nfc().eq(s.chars())
+}
 pub fn room_info_from_value(v: &Value) -> Result<(Option<String>, Option<String>)> {
     let m = MapView::new(v, &[0, 1])?;
     Ok((m.opt_text(0)?, m.opt_text(1)?))

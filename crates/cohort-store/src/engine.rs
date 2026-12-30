@@ -13,7 +13,7 @@ use cohort_proto::entry::{self, Entry, EpochKeys, GenesisPrivate, Header, KeyWra
 use cohort_proto::invite::{self, InvitePayload};
 use cohort_proto::tree::{self, normalize_name, Node, Op, OpCtx, Tree};
 use cohort_proto::types::{BlobId, Id32, Kind, NodeId, Role, RoomParams, VersionId, ROOT_NODE, ZERO32};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use unicode_normalization::UnicodeNormalization;
@@ -53,6 +53,33 @@ pub struct FileRow {
     pub conflicts: usize,
     /// All blobs of the current version are stored locally.
     pub local: bool,
+}
+
+/// A room's settings (§6.10), visible to every member.
+#[derive(Serialize, Clone, Debug)]
+pub struct RoomSettingsInfo {
+    /// False if this device has no content key (replicas): then name and
+    /// description are unknown.
+    pub readable: bool,
+    pub name: String,
+    pub description: Option<String>,
+    pub retention_days: u64,
+    pub invite_ttl_days: u64,
+    pub cdc_min: u64,
+    pub cdc_avg: u64,
+    pub cdc_max: u64,
+    pub max_entry_size: u64,
+    pub can_edit: bool,
+}
+
+/// Settings an owner changes; `None` keeps the current value. An empty
+/// description removes it.
+#[derive(Deserialize, Clone, Debug, Default)]
+pub struct RoomSettingsChange {
+    pub name: Option<String>,
+    pub description: Option<String>,
+    pub retention_days: Option<u64>,
+    pub invite_ttl_days: Option<u64>,
 }
 
 #[derive(Serialize, Clone, Debug)]
@@ -905,21 +932,68 @@ impl Engine {
         Ok(id_hex(&p.room_id))
     }
 
-    /// Rename a room for all its members (owner only). Publishes a
-    /// `RoomSettings` entry that keeps the current parameters (§6.10).
-    pub fn rename_room(&mut self, room: &str, name: &str) -> Result<()> {
-        let name = name.trim().nfc().collect::<String>();
-        if !entry::valid_room_name(&name) {
-            return Err(Error::msg("room name must be 1–255 bytes, without control characters"));
-        }
+    pub fn room_settings(&self, room: &str) -> Result<RoomSettingsInfo> {
+        let r = self.room(room)?;
+        let p = &r.state.params;
+        Ok(RoomSettingsInfo {
+            readable: r.content_key(&r.current_epoch()).is_some(),
+            name: r.name.clone(),
+            description: r.description.clone(),
+            retention_days: p.retention_days,
+            invite_ttl_days: p.invite_ttl_days,
+            cdc_min: p.cdc_min,
+            cdc_avg: p.cdc_avg,
+            cdc_max: p.cdc_max,
+            max_entry_size: p.max_entry_size,
+            can_edit: r.state.role_of(&r.me) == Some(Role::Owner),
+        })
+    }
+
+    /// Change a room's settings for all its members (owner only, D43). Publishes
+    /// one `RoomSettings` entry with all parameters and only the changed name
+    /// and description (§6.10). Returns false if nothing changed.
+    pub fn update_room_settings(&mut self, room: &str, change: &RoomSettingsChange) -> Result<bool> {
         let r = self.room_mut(room)?;
-        require(r.state.role_of(&r.me), Role::Owner, "rename the room")?;
-        if r.name == name {
-            return Ok(());
+        require(r.state.role_of(&r.me), Role::Owner, "change the room's settings")?;
+        let mut params = r.state.params.clone();
+        if let Some(d) = change.retention_days {
+            if d > 3650 {
+                return Err(Error::msg("deleted content can be kept for at most 3650 days"));
+            }
+            params.retention_days = d;
         }
-        let params = r.state.params.clone();
-        r.append(Kind::RoomSettings, Public::RoomSettings(params), Some(entry::room_info_to_value(Some(&name), None)))?;
-        Ok(())
+        if let Some(d) = change.invite_ttl_days {
+            if !(1..=365).contains(&d) {
+                return Err(Error::msg("invites can be valid for 1–365 days"));
+            }
+            params.invite_ttl_days = d;
+        }
+        let name = match &change.name {
+            Some(n) => {
+                let n = n.trim().nfc().collect::<String>();
+                if !entry::valid_room_name(&n) {
+                    return Err(Error::msg("room name must be 1–255 bytes, without control characters"));
+                }
+                (n != r.name).then_some(n)
+            }
+            None => None,
+        };
+        let description = match &change.description {
+            Some(d) => {
+                let d = d.trim().nfc().collect::<String>().replace("\r\n", "\n");
+                if !entry::valid_room_description(&d) {
+                    return Err(Error::msg("the description is limited to 1024 bytes"));
+                }
+                (d != r.description.clone().unwrap_or_default()).then_some(d)
+            }
+            None => None,
+        };
+        if params == r.state.params && name.is_none() && description.is_none() {
+            return Ok(false);
+        }
+        let private = (name.is_some() || description.is_some()).then(|| entry::room_info_to_value(name.as_deref(), description.as_deref()));
+        r.append(Kind::RoomSettings, Public::RoomSettings(params), private)?;
+        Ok(true)
     }
 
     /// Remove local data of a room the user no longer wants on this device.

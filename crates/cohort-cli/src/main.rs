@@ -6,6 +6,7 @@
 use cohort_net::{MemberRelays, Multiaddr, NodeConfig, RoomNode, RoomPorts};
 use cohort_proto::types::Role;
 use cohort_store::files::{prepare_import, run_export};
+use cohort_store::engine::RoomSettingsChange;
 use cohort_store::Engine;
 use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
@@ -26,7 +27,10 @@ usage: cohort --data DIR [--fast-kdf] COMMAND
       --port P         ROOM's UDP and TCP port (auto: derived from the room)
       --https-port P   ROOM's port for WebSocket over TLS (off: disable it)
   join FILE WORDS [--name YOU]      accept an invite
-  rename-room ROOM NAME             rename a room for all members (owners only)
+  room-settings ROOM [options]      show or change a room's settings (owners only)
+      --name NAME      --description TEXT (empty removes it)
+      --retention DAYS how long deleted content stays restorable
+      --invite-days D  default validity of new invites
   delete-room ROOM --yes            delete a room's keys and data from this device
                                     (stop `run` first; members are not told)
   ls ROOM                           list the root folder
@@ -185,9 +189,27 @@ fn main() {
             let id = e.accept_invite(&bytes, &words, you.as_deref()).unwrap_or_else(|err| die(err));
             println!("{id} (pending until a member is reached: run `cohort run`)");
         }
-        "rename-room" => {
+        "room-settings" => {
             let room = room_id(&e, &a.pos("room"));
-            e.rename_room(&room, &a.pos("new name")).unwrap_or_else(|err| die(err));
+            let days = |s: Option<String>| s.map(|d| d.parse::<u64>().unwrap_or_else(|_| die(format!("bad number of days {d:?}"))));
+            let change = RoomSettingsChange {
+                name: a.opt("--name"),
+                description: a.opt("--description"),
+                retention_days: days(a.opt("--retention")),
+                invite_ttl_days: days(a.opt("--invite-days")),
+            };
+            let RoomSettingsChange { name, description, retention_days, invite_ttl_days } = &change;
+            if name.is_some() || description.is_some() || retention_days.is_some() || invite_ttl_days.is_some() {
+                e.update_room_settings(&room, &change).unwrap_or_else(|err| die(err));
+            }
+            let s = e.room_settings(&room).unwrap_or_else(|err| die(err));
+            if s.readable {
+                println!("name: {}\ndescription: {}", s.name, s.description.as_deref().unwrap_or("-"));
+            }
+            println!(
+                "retention: {} days\ninvite validity: {} days\nchunks: {}/{}/{} bytes (min/avg/max)\nmax entry size: {} bytes",
+                s.retention_days, s.invite_ttl_days, s.cdc_min, s.cdc_avg, s.cdc_max, s.max_entry_size
+            );
         }
         "delete-room" => {
             let yes = a.flag("--yes");

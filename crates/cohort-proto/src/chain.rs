@@ -846,7 +846,8 @@ impl<'a> Ctx<'a> {
                         st.wraps.push(WrapRef { entry: *id, epoch_id: *epoch_id, wrap_room_id: self.room_id, rekey_nonce: *rekey_nonce, wrap: w.clone() });
                     }
                 }
-                Public::RoomSettings(p) => st.params = p.clone(),
+                // max_entry_size is fixed by genesis (§6.10): entries are decoded with it.
+                Public::RoomSettings(p) => st.params = RoomParams { max_entry_size: st.params.max_entry_size, ..p.clone() },
                 Public::Content { add, add_list, drop } => {
                     st.content.push((i, *id));
                     let mut adds = add.clone();

@@ -498,7 +498,9 @@ fn an_opened_file_can_be_read_only() {
 }
 
 #[test]
-fn owner_renames_a_room_for_all_members() {
+fn owner_changes_room_settings_for_all_members() {
+    use crate::engine::RoomSettingsChange;
+    let name = |n: &str| RoomSettingsChange { name: Some(n.into()), ..Default::default() };
     let tmp = tempfile::tempdir().unwrap();
     let mut alice = engine(&tmp.path().join("a"));
     alice.create_keystore("alice passphrase").unwrap();
@@ -509,28 +511,54 @@ fn owner_renames_a_room_for_all_members() {
     bob.accept_invite(&inv.bytes, &inv.words, None).unwrap();
     alice.ingest_entries(&room, &[bob.pending_join_entry(&room).unwrap()]).unwrap();
     bob.ingest_entries(&room, &alice.export_entries(&room).unwrap()).unwrap();
-    assert_eq!(bob.rooms()[0].name, "Old name");
+    let s = bob.room_settings(&room).unwrap();
+    assert_eq!((s.name.as_str(), s.description.as_deref(), s.retention_days, s.can_edit), ("Old name", None, 30, false));
+    assert!(alice.room_settings(&room).unwrap().can_edit);
 
-    // Only an owner may rename; an admin is refused and nothing is published.
+    // Only an owner may change settings; an admin is refused and nothing is published.
     let before = bob.export_entries(&room).unwrap().len();
-    assert!(bob.rename_room(&room, "Bob's name").is_err());
+    assert!(bob.update_room_settings(&room, &name("Bob's name")).is_err());
     assert_eq!(bob.export_entries(&room).unwrap().len(), before);
 
-    assert!(alice.rename_room(&room, "  ").is_err());
-    assert!(alice.rename_room(&room, "a\nb").is_err());
-    let id = crate::engine::parse_room_id(&room).unwrap();
-    let params = alice.room_mut_ref(&id).unwrap().state.params.clone();
-    alice.rename_room(&room, "  New name ").unwrap();
+    for bad in [
+        name("  "),
+        name("a\nb"),
+        RoomSettingsChange { invite_ttl_days: Some(0), ..Default::default() },
+        RoomSettingsChange { retention_days: Some(3651), ..Default::default() },
+        RoomSettingsChange { description: Some("x".repeat(1025)), ..Default::default() },
+    ] {
+        assert!(alice.update_room_settings(&room, &bad).is_err(), "{bad:?}");
+    }
+    assert!(alice.update_room_settings(&room, &name("  New name ")).unwrap());
     assert_eq!(alice.rooms()[0].name, "New name");
-    assert_eq!(alice.room_mut_ref(&id).unwrap().state.params, params, "renaming keeps the parameters");
     let n = alice.export_entries(&room).unwrap().len();
-    alice.rename_room(&room, "New name").unwrap();
-    assert_eq!(alice.export_entries(&room).unwrap().len(), n, "same name: nothing published");
+    assert!(!alice.update_room_settings(&room, &name("New name")).unwrap());
+    assert!(!alice.update_room_settings(&room, &RoomSettingsChange { retention_days: Some(30), ..Default::default() }).unwrap());
+    assert_eq!(alice.export_entries(&room).unwrap().len(), n, "no change: nothing published");
 
+    // Parameters and the description change; the name stays.
+    let change = RoomSettingsChange {
+        description: Some("Line one\r\nline two".into()),
+        retention_days: Some(7),
+        invite_ttl_days: Some(3),
+        ..Default::default()
+    };
+    assert!(alice.update_room_settings(&room, &change).unwrap());
     bob.ingest_entries(&room, &alice.export_entries(&room).unwrap()).unwrap();
-    assert_eq!(bob.rooms()[0].name, "New name");
+    let s = bob.room_settings(&room).unwrap();
+    assert_eq!(s.name, "New name");
+    assert_eq!(s.description.as_deref(), Some("Line one\nline two"));
+    assert_eq!((s.retention_days, s.invite_ttl_days), (7, 3));
+    assert_eq!((s.cdc_min, s.cdc_avg, s.cdc_max), (64, 256, 1024), "chunking is kept");
     let inv2 = alice.create_invite(&room, Role::Reader, None, None, Vec::new()).unwrap();
     let mut carol = engine(&tmp.path().join("c"));
     carol.create_keystore("carol passphrase").unwrap();
-    assert_eq!(carol.inspect_invite(&inv2.bytes, &inv2.words).unwrap().room_name.as_deref(), Some("New name"));
+    let info = carol.inspect_invite(&inv2.bytes, &inv2.words).unwrap();
+    assert_eq!(info.room_name.as_deref(), Some("New name"));
+    let days = (info.expires_at - crate::fsutil::now_ms()) as f64 / 86_400_000.0;
+    assert!((2.9..=3.0).contains(&days), "invites use the room's default validity");
+
+    // An empty description removes it.
+    alice.update_room_settings(&room, &RoomSettingsChange { description: Some(" ".into()), ..Default::default() }).unwrap();
+    assert_eq!(alice.room_settings(&room).unwrap().description, None);
 }

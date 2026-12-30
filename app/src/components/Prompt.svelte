@@ -1,9 +1,8 @@
 <script lang="ts">
   import Modal from "./Modal.svelte";
   import { errText } from "../lib/api";
-  // wholeName: select all of `initial`, not just the part before an extension.
-  let { title, label, initial = "", ok = "OK", wholeName = false, onsubmit, onclose }: {
-    title: string; label: string; initial?: string; ok?: string; wholeName?: boolean;
+  let { title, label, initial = "", ok = "OK", onsubmit, onclose }: {
+    title: string; label: string; initial?: string; ok?: string;
     onsubmit: (v: string) => Promise<void>; onclose: () => void;
   } = $props();
   // svelte-ignore state_referenced_locally
@@ -14,7 +13,7 @@
   $effect(() => {
     input.focus();
     const dot = initial.lastIndexOf(".");
-    input.setSelectionRange(0, dot > 0 && !wholeName ? dot : initial.length);
+    input.setSelectionRange(0, dot > 0 ? dot : initial.length);
   });
   async function go(e?: Event) {
     e?.preventDefault();

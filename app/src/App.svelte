@@ -15,6 +15,7 @@
   import Confirm from "./components/Confirm.svelte";
   import CreateRoom from "./components/CreateRoom.svelte";
   import InviteDialog from "./components/InviteDialog.svelte";
+  import RoomSettings from "./components/RoomSettings.svelte";
   import JoinDialog from "./components/JoinDialog.svelte";
   import MembersDialog from "./components/MembersDialog.svelte";
   import DeleteRoom from "./components/DeleteRoom.svelte";
@@ -27,7 +28,7 @@
   type Dialog =
     | { kind: "mkdir" } | { kind: "rename"; row: Row } | { kind: "delete"; rows: Row[] }
     | { kind: "create" } | { kind: "join" } | { kind: "invite" } | { kind: "members" } | { kind: "network" } | { kind: "about" } | { kind: "forget" }
-    | { kind: "run"; row: Row } | { kind: "discard"; names: string[]; then: "lock" | "quit" } | { kind: "deleteRoom"; room: RoomSummary } | { kind: "renameRoom"; room: RoomSummary } | null;
+    | { kind: "run"; row: Row } | { kind: "discard"; names: string[]; then: "lock" | "quit" } | { kind: "deleteRoom"; room: RoomSummary } | { kind: "roomSettings"; room: RoomSummary } | null;
 
   let info = $state<AppInfo | null>(null);
   let rooms = $state<RoomSummary[]>([]);
@@ -417,8 +418,8 @@
     <AboutDialog onclose={() => (dialog = null)} onupdate={(u) => { dialog = null; update = u; }} />
   {:else if dialog?.kind === "members" && room}
     <MembersDialog room={room.id} roomName={room.name} onclose={() => (dialog = null)} />
-  {:else if dialog?.kind === "renameRoom"}
-    {@render renameRoomDialog(dialog.room)}
+  {:else if dialog?.kind === "roomSettings"}
+    <RoomSettings room={dialog.room.id} onclose={() => (dialog = null)} />
   {:else if dialog?.kind === "deleteRoom"}
     <DeleteRoom room={dialog.room} onclose={() => (dialog = null)} ondeleted={refreshRooms} />
   {:else if dialog?.kind === "forget" && room}
@@ -446,7 +447,7 @@
     <button role="menuitem" class="danger" onclick={() => (dialog = { kind: "forget" })}>Forget this invite…</button>
   {:else}
     <button role="menuitem" onclick={() => (dialog = { kind: "members" })}>Members…</button>
-    {#if rank(r.role) >= 4}<button role="menuitem" onclick={() => (dialog = { kind: "renameRoom", room: r })}>Rename room…</button>{/if}
+    <button role="menuitem" onclick={() => (dialog = { kind: "roomSettings", room: r })}>Room settings…</button>
     <hr />
     <button role="menuitem" class="danger" onclick={() => (dialog = { kind: "deleteRoom", room: r })}>Delete room from this device…</button>
   {/if}
@@ -472,11 +473,6 @@
 {#snippet renameDialog(row: Row)}
   <Prompt title="Rename" label="New name" initial={row.name} ok="Rename" onclose={() => (dialog = null)}
     onsubmit={async (name) => { await api.rename(row.room, row.id, name); }} />
-{/snippet}
-
-{#snippet renameRoomDialog(r: RoomSummary)}
-  <Prompt title="Rename room" label="New name for all members" initial={r.name} ok="Rename" wholeName onclose={() => (dialog = null)}
-    onsubmit={async (name) => { await api.renameRoom(r.id, name); }} />
 {/snippet}
 
 {#snippet deleteDialog(items: Row[])}
