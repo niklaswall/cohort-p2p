@@ -12,6 +12,7 @@
   import StatusBar from "./components/StatusBar.svelte";
   import Modal from "./components/Modal.svelte";
   import Prompt from "./components/Prompt.svelte";
+  import VersionsDialog from "./components/VersionsDialog.svelte";
   import Confirm from "./components/Confirm.svelte";
   import CreateRoom from "./components/CreateRoom.svelte";
   import InviteDialog from "./components/InviteDialog.svelte";
@@ -26,7 +27,7 @@
 
   type View = { kind: "search" } | { kind: "room"; room: string; dir: string };
   type Dialog =
-    | { kind: "mkdir" } | { kind: "rename"; row: Row } | { kind: "delete"; rows: Row[] }
+    | { kind: "mkdir" } | { kind: "rename"; row: Row } | { kind: "delete"; rows: Row[] } | { kind: "versions"; row: Row }
     | { kind: "create" } | { kind: "join" } | { kind: "invite" } | { kind: "members" } | { kind: "network" } | { kind: "about" } | { kind: "forget" }
     | { kind: "run"; row: Row } | { kind: "discard"; names: string[]; then: "lock" | "quit" } | { kind: "deleteRoom"; room: RoomSummary } | { kind: "roomSettings"; room: RoomSummary } | null;
 
@@ -368,7 +369,8 @@
         {:else}
           <FileTable {rows} bind:selection showRoom={view.kind === "search"}
             empty={view.kind === "search" ? (query.trim() ? "No matches." : "Type to search file and folder names in all rooms.") : canWrite ? "This folder is empty. Drop files here to encrypt and add them." : "This folder is empty."}
-            candrag={(r) => canMoveIn(r.room)} onopen={openRow} oncontext={contextMenu} />
+            candrag={(r) => canMoveIn(r.room)} onopen={openRow} oncontext={contextMenu}
+            onversions={(r) => (dialog = { kind: "versions", row: r })} />
         {/if}
       </section>
       {#if dropping}<div class="dropzone">Drop to encrypt into this folder</div>{/if}
@@ -401,6 +403,10 @@
 
   {#if dialog?.kind === "mkdir" && here}
     {@render mkdirDialog(here.room, here.dir)}
+  {:else if dialog?.kind === "versions"}
+    {@const r = dialog.row}
+    <VersionsDialog room={r.room} node={r.id} name={r.name} downloadDir={info.downloadDir} onclose={() => (dialog = null)}
+      canWrite={rank(rooms.find((x) => x.id === r.room)?.role ?? null) >= 2} />
   {:else if dialog?.kind === "rename"}
     {@render renameDialog(dialog.row)}
   {:else if dialog?.kind === "delete"}
@@ -458,6 +464,7 @@
   {#if view.kind === "search" && !r.is_dir}<button role="menuitem" onclick={() => showInFolder(r)}>Show in folder</button>{/if}
   <button role="menuitem" disabled={rank(rRole) < 1} onclick={() => decrypt(selectedRows, false)}>Decrypt to Downloads</button>
   <button role="menuitem" disabled={rank(rRole) < 1} onclick={() => decrypt(selectedRows, true)}>Decrypt to…</button>
+  {#if !r.is_dir}<button role="menuitem" disabled={rank(rRole) < 1 || selectedRows.length !== 1} onclick={() => (dialog = { kind: "versions", row: r })}>Versions…</button>{/if}
   {#if view.kind === "room"}
     <hr />
     <button role="menuitem" disabled={!canWrite || selectedRows.length !== 1} onclick={() => (dialog = { kind: "rename", row: r })}>Rename…</button>

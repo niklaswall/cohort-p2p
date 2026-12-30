@@ -463,6 +463,8 @@ A single `Content` entry carries an ordered list of operations, applied atomical
 
 Every version carries the `file_key` for its own chunks. Writers SHOULD reuse the file key of the version they supersede, which allows deduplication across versions (§8.2). They MUST generate a fresh file key if that key was introduced in an earlier epoch than the current one, so that removed members who know the old key cannot read new versions. A new file gets a fresh random key.
 
+A version that only copies an existing version (restoring it, resolving a conflict, or keeping a conflict version as a separate file) encrypts no new plaintext. It MAY reuse that version's file key and chunks whatever their epoch. Its index blob, if any, MUST be rewritten, because an index is bound to its `version_id` (§8.3).
+
 ---
 
 ## 8. Content storage (blobs)

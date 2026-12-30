@@ -12,7 +12,7 @@ use cohort_proto::crypto::{self, Argon2Params, KemKey, SigningKey};
 use cohort_proto::entry::{self, Entry, EpochKeys, GenesisPrivate, Header, KeyWrap, MemberKeys, Public};
 use cohort_proto::invite::{self, InvitePayload};
 use cohort_proto::tree::{self, normalize_name, Node, Op, OpCtx, Tree};
-use cohort_proto::types::{BlobId, Id32, Kind, NodeId, Role, RoomParams, VersionId, ROOT_NODE, ZERO32};
+use cohort_proto::types::{BlobId, Id32, Kind, MemberId, NodeId, Role, RoomParams, VersionId, ROOT_NODE, ZERO32};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -139,6 +139,23 @@ pub struct CreatedInvite {
     pub bytes: Vec<u8>,
     pub words: String,
     pub expires_at: u64,
+}
+
+/// One version of a file, for the Versions dialog.
+#[derive(Serialize, Clone, Debug)]
+pub struct VersionRow {
+    pub id: String,
+    /// "current" or "conflict" (§7.3).
+    pub state: &'static str,
+    pub author: String,
+    pub author_name: Option<String>,
+    /// When the version was added in the room (ms).
+    pub time: u64,
+    /// Modification time of the file it was made from (ms).
+    pub mtime: u64,
+    pub size: u64,
+    /// All blobs of the version are stored locally.
+    pub local: bool,
 }
 
 /// See [`Engine::open_plan`].
@@ -441,18 +458,17 @@ impl Engine {
     /// All blobs of the node's current version are stored locally. For index
     /// manifests only the index is checked here, its chunks need decryption.
     fn is_local(r: &Room, n: &Node) -> bool {
-        match n.current().map(|v| &v.version.manifest) {
-            None => true,
-            Some(tree::Manifest::Inline(c)) => c.iter().all(|c| r.has_blob(&c.blob_id)),
-            Some(tree::Manifest::Index(id)) => {
-                r.has_blob(id)
-                    && n.current().is_some_and(|v| {
-                        r.read_blob(id)
-                            .ok()
-                            .and_then(|b| cohort_proto::blob::decrypt_index(&v.version.file_key, &v.version.id, id, &b).ok())
-                            .is_some_and(|chunks| chunks.iter().all(|c| r.has_blob(&c.blob_id)))
-                    })
-            }
+        n.current().is_none_or(|v| Self::version_local(r, &v.version))
+    }
+
+    fn version_local(r: &Room, v: &tree::Version) -> bool {
+        match &v.manifest {
+            tree::Manifest::Inline(c) => c.iter().all(|c| r.has_blob(&c.blob_id)),
+            tree::Manifest::Index(id) => r
+                .read_blob(id)
+                .ok()
+                .and_then(|b| cohort_proto::blob::decrypt_index(&v.file_key, &v.id, id, &b).ok())
+                .is_some_and(|chunks| chunks.iter().all(|c| r.has_blob(&c.blob_id))),
         }
     }
 
@@ -779,6 +795,152 @@ impl Engine {
     /// the meantime, this brings it back.
     pub fn commit_update(&mut self, room: &str, prepared: Prepared) -> Result<()> {
         self.commit_import(room, "root", vec![prepared])
+    }
+
+    // -------------------------------------------------------- versions
+
+    /// A visible file node.
+    fn file_node<'a>(r: &'a Room, node: &str) -> Result<&'a Node> {
+        let id = parse_node_id(node)?;
+        r.tree.nodes.get(&id).filter(|n| !n.is_dir && r.tree.is_visible(&id)).ok_or_else(|| Error::msg("file not found"))
+    }
+
+    /// The current and conflict versions of a file (§7.3), current first.
+    pub fn versions(&self, room: &str, node: &str) -> Result<Vec<VersionRow>> {
+        let r = self.room(room)?;
+        let n = Self::file_node(r, node)?;
+        let cur = n.current().map(|v| v.version.id);
+        let mut list: Vec<&tree::VersionState> = n.current().into_iter().chain(n.conflicts()).collect();
+        if list.len() > 1 {
+            list[1..].sort_by_key(|v| std::cmp::Reverse(v.ctx.order));
+        }
+        Ok(list
+            .into_iter()
+            .map(|v| VersionRow {
+                id: id_hex(&v.version.id),
+                state: if Some(v.version.id) == cur { "current" } else { "conflict" },
+                author: id_hex(&v.ctx.author),
+                author_name: r.names.get(&v.ctx.author).and_then(|n| n.0.clone()),
+                time: v.ctx.time,
+                mtime: v.version.mtime,
+                size: v.version.size,
+                local: Self::version_local(r, &v.version),
+            })
+            .collect())
+    }
+
+    fn version_of<'a>(n: &'a Node, version: &str) -> Result<&'a tree::VersionState> {
+        let id: VersionId = hex::decode(version).ok().and_then(|v| v.try_into().ok()).ok_or_else(|| Error::msg("bad version id"))?;
+        n.versions.get(&id).filter(|v| !v.deleted).ok_or_else(|| Error::msg("this version is gone"))
+    }
+
+    /// Plan decrypting one version of a file. Conflict versions get the
+    /// author's name in the file name.
+    pub fn export_version_plan(&self, room: &str, node: &str, version: &str) -> Result<ExportPlan> {
+        let r = self.room(room)?;
+        let n = Self::file_node(r, node)?;
+        let v = Self::version_of(n, version)?;
+        let name = if n.current().is_some_and(|c| c.version.id == v.version.id) {
+            n.name.clone()
+        } else {
+            Self::name_with_author(r, &n.name, &v.ctx.author)
+        };
+        let name = crate::files::local_name(&name, cfg!(windows));
+        Ok(ExportPlan {
+            blob_dir: Room::blob_dir(&r.dir),
+            roots: vec![(name.clone(), false)],
+            dirs: Vec::new(),
+            items: vec![export_item(PathBuf::from(name), &v.version)],
+        })
+    }
+
+    /// "report.docx" -> "report (Alice).docx", with a member ID prefix if the
+    /// author has no name.
+    fn name_with_author(r: &Room, name: &str, author: &MemberId) -> String {
+        let who = r.names.get(author).and_then(|n| n.0.clone()).unwrap_or_else(|| hex::encode(&author[..4]));
+        let who: String = who.chars().filter(|c| *c != '/').collect();
+        match name.rfind('.') {
+            Some(i) if i > 0 => format!("{} ({who}){}", &name[..i], &name[i..]),
+            _ => format!("{name} ({who})"),
+        }
+    }
+
+    /// A copy of `v` under a new version ID, superseding `prev`, with the
+    /// blobs to announce. Chunks are reused as they are; an index blob is bound
+    /// to its version (§8.3), so it is rewritten, which needs the old one locally.
+    /// No new plaintext is encrypted, so the file key may be reused even from
+    /// an earlier epoch (§7.4 is about new content).
+    fn copy_version(r: &mut Room, v: &tree::Version, prev: Vec<VersionId>) -> Result<(tree::Version, Vec<(BlobId, u64)>)> {
+        let id: VersionId = crypto::random();
+        let size_of = |r: &Room, b: &BlobId| -> Result<u64> {
+            r.state
+                .blobs
+                .get(b)
+                .map(|s| s.1)
+                .or_else(|| std::fs::metadata(Room::blob_path(&Room::blob_dir(&r.dir), b)).ok().map(|m| m.len()))
+                .ok_or_else(|| Error::msg("a part of this version is unknown"))
+        };
+        let (manifest, mut adds) = match &v.manifest {
+            tree::Manifest::Inline(c) => {
+                let adds = c.iter().map(|c| Ok((c.blob_id, size_of(r, &c.blob_id)?))).collect::<Result<Vec<_>>>()?;
+                (v.manifest.clone(), adds)
+            }
+            tree::Manifest::Index(old) => {
+                let blob = r.read_blob(old).map_err(|_| Error::msg("this version is not stored on this device yet; wait until it is downloaded"))?;
+                let chunks = cohort_proto::blob::decrypt_index(&v.file_key, &v.id, old, &blob)?;
+                let mut adds = chunks.iter().map(|c| Ok((c.blob_id, size_of(r, &c.blob_id)?))).collect::<Result<Vec<_>>>()?;
+                let (iid, iblob) = cohort_proto::blob::encrypt_index(&v.file_key, &id, &chunks);
+                crate::files::store_blob(&Room::blob_dir(&r.dir), &iid, &iblob)?;
+                r.mark_present([iid]);
+                adds.push((iid, iblob.len() as u64));
+                (tree::Manifest::Index(iid), adds)
+            }
+        };
+        adds.sort();
+        adds.dedup();
+        Ok((tree::Version { id, prev, size: v.size, mtime: v.mtime, manifest, file_key: v.file_key }, adds))
+    }
+
+    /// Make `version` the current version, superseding the current and all
+    /// conflict versions (D44).
+    pub fn make_current(&mut self, room: &str, node: &str, version: &str) -> Result<()> {
+        let r = self.room_mut(room)?;
+        require(r.state.role_of(&r.me), Role::Writer, "change files")?;
+        let n = Self::file_node(r, node)?;
+        let node = n.id;
+        let v = Self::version_of(n, version)?.version.clone();
+        let heads: Vec<VersionId> = n.versions.values().filter(|v| !v.deleted && !v.superseded).map(|v| v.version.id).collect();
+        if heads == [v.id] {
+            return Ok(());
+        }
+        let (copy, adds) = Self::copy_version(r, &v, heads)?;
+        self.commit_ops(room, vec![Op::PutVersion { node, version: copy }], [(0, adds)].into())
+    }
+
+    /// Turn a version into a new file next to the original, named after its
+    /// author (D44). If it was a conflict version, it stops being one.
+    /// Returns the new node's ID.
+    pub fn save_version_as_file(&mut self, room: &str, node: &str, version: &str) -> Result<String> {
+        let r = self.room_mut(room)?;
+        require(r.state.role_of(&r.me), Role::Writer, "change files")?;
+        let n = Self::file_node(r, node)?;
+        let (parent, old_node) = (n.parent, n.id);
+        let vs = Self::version_of(n, version)?;
+        let v = vs.version.clone();
+        let is_conflict = !vs.superseded && n.current().is_some_and(|c| c.version.id != v.id);
+        let observed = vec![(old_node, vec![v.id])];
+        let taken: HashSet<String> = r.tree.children(&parent).iter().map(|c| c.name.clone()).collect();
+        let name = Self::name_with_author(r, &n.name, &vs.ctx.author);
+        let name = normalize_name(&crate::files::unique_name(&name, |c| taken.contains(c)))?;
+        let (copy, adds) = Self::copy_version(r, &v, Vec::new())?;
+        let new_node: NodeId = crypto::random();
+        let mut ops = vec![Op::Create { node: new_node, parent, name, version: copy, attrs: None }];
+        if is_conflict {
+            // Only the conflict version is deleted; the file stays (§7.3).
+            ops.push(Op::Delete { node: old_node, observed });
+        }
+        self.commit_ops(room, ops, [(0, adds)].into())?;
+        Ok(id_hex(&new_node))
     }
 
     /// Plan an explicit decrypt of the given nodes (files or folders).

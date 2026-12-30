@@ -12,10 +12,10 @@
 
   type Col = "name" | "size" | "created" | "updated" | "room";
 
-  let { rows, selection = $bindable(), showRoom = false, empty = "This folder is empty.", candrag, onopen, oncontext }: {
+  let { rows, selection = $bindable(), showRoom = false, empty = "This folder is empty.", candrag, onopen, oncontext, onversions }: {
     rows: Row[]; selection: Set<string>; showRoom?: boolean; empty?: string;
     candrag: (r: Row) => boolean;
-    onopen: (r: Row) => void; oncontext: (e: MouseEvent, r: Row | null) => void;
+    onopen: (r: Row) => void; oncontext: (e: MouseEvent, r: Row | null) => void; onversions: (r: Row) => void;
   } = $props();
 
   let sortCol = $state<Col>("name");
@@ -107,7 +107,9 @@
           <td class="name" title={r.name}>
             <span class="ico" class:dir={r.is_dir}><Icon name={r.is_dir ? "folder" : "file"} fill={r.is_dir} /></span>
             <span class="label">{r.name}</span>
-            {#if r.conflicts}<span class="badge warn" title="{r.conflicts} concurrent version(s) kept">conflict</span>{/if}
+            {#if r.conflicts}<button class="badge warn" title="{r.conflicts} concurrent version(s) kept: show versions"
+              onpointerdown={(e) => e.stopPropagation()} ondblclick={(e) => e.stopPropagation()}
+              onclick={(e) => { e.stopPropagation(); onversions(r); }}>conflict</button>{/if}
             {#if !r.is_dir && r.local === false}<span class="badge" title="Content not stored on this device yet">remote</span>{/if}
           </td>
           {#if showRoom}<td class="loc" title="{r.roomName}{r.path}"><b>{r.roomName}</b> <span class="muted">{r.path}</span></td>{/if}
@@ -146,5 +148,7 @@
   th :global(.icon) { margin-left: 3px; vertical-align: -2px; }
   .badge { flex: none; font-size: 10.5px; padding: 1px 6px; border-radius: 9px; background: var(--hover); color: var(--muted); }
   .badge.warn { background: color-mix(in srgb, var(--warn) 20%, transparent); color: var(--warn); }
+  button.badge { border: none; font-size: 10.5px; line-height: normal; }
+  button.badge.warn:hover { background: color-mix(in srgb, var(--warn) 32%, transparent); }
   .empty { padding: 40px; text-align: center; }
 </style>

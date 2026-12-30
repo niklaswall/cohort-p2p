@@ -562,3 +562,81 @@ fn owner_changes_room_settings_for_all_members() {
     alice.update_room_settings(&room, &RoomSettingsChange { description: Some(" ".into()), ..Default::default() }).unwrap();
     assert_eq!(alice.room_settings(&room).unwrap().description, None);
 }
+
+/// Two versions uploaded from the same base: a conflict (§7.3).
+fn make_conflict(e: &mut Engine, room: &str, node: &str, dir: &Path, ours: &[u8], theirs: &[u8]) {
+    let no = AtomicBool::new(false);
+    let base = e.open_plan(room, node).unwrap().version;
+    for (i, data) in [ours, theirs].into_iter().enumerate() {
+        let p = dir.join(format!("upload{i}"));
+        std::fs::write(&p, data).unwrap();
+        let target = e.update_target(room, node, &base).unwrap();
+        let (prepared, _, _) = prepare_update(&target, &p, &mut |_| {}, &no).unwrap();
+        e.commit_update(room, prepared).unwrap();
+    }
+}
+
+#[test]
+fn conflict_versions_can_be_read_and_resolved() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut e = engine(&tmp.path().join("data"));
+    e.create_keystore("correct horse battery").unwrap();
+    let (room, _) = e.create_room("R", Some("Alice"), false).unwrap();
+    // Big enough for an index blob (> 64 chunks with the test chunk sizes).
+    let mut big = vec![0u8; 200_000];
+    blake3::Hasher::new().update(b"seed").finalize_xof().fill(&mut big);
+    for (name, data) in [("a.txt", b"one".to_vec()), ("big.bin", big.clone())] {
+        let src = tmp.path().join(name);
+        std::fs::write(&src, &data).unwrap();
+        import(&mut e, &room, "root", &[src]);
+    }
+    let rows = e.list(&room, "root").unwrap();
+    let (small, large) = (find(&rows, "a.txt").id.clone(), find(&rows, "big.bin").id.clone());
+    assert!(matches!(e.export_plan(&room, &[large.clone()]).unwrap().items[0].manifest, cohort_proto::tree::Manifest::Index(_)));
+
+    let mut big2 = big.clone();
+    big2[..5].copy_from_slice(b"BIG 2");
+    make_conflict(&mut e, &room, &small, tmp.path(), b"ours", b"theirs");
+    make_conflict(&mut e, &room, &large, tmp.path(), &big, &big2);
+    let rows = e.list(&room, "root").unwrap();
+    assert_eq!(find(&rows, "a.txt").conflicts, 1);
+
+    let vs = e.versions(&room, &small).unwrap();
+    assert_eq!(vs.iter().map(|v| v.state).collect::<Vec<_>>(), ["current", "conflict"]);
+    assert!(vs.iter().all(|v| v.local && v.author_name.as_deref() == Some("Alice")));
+    let read = |e: &Engine, node: &str, v: &str, out: &str| {
+        let plan = e.export_version_plan(&room, node, v).unwrap();
+        let written = run_export(&plan, &tmp.path().join(out), &mut |_| {}, &AtomicBool::new(false)).unwrap();
+        (written[0].file_name().unwrap().to_string_lossy().to_string(), std::fs::read(&written[0]).unwrap())
+    };
+    let (current, conflict) = (read(&e, &small, &vs[0].id, "o1"), read(&e, &small, &vs[1].id, "o2"));
+    assert_eq!(current.0, "a.txt");
+    assert_eq!(conflict.0, "a (Alice).txt");
+    let mut contents = [current.1, conflict.1];
+    contents.sort();
+    assert_eq!(contents, [b"ours".to_vec(), b"theirs".to_vec()]);
+
+    // Save the conflict version as its own file: the original has no conflict any more.
+    let conflict_data = read(&e, &small, &vs[1].id, "o3").1;
+    let copy = e.save_version_as_file(&room, &small, &vs[1].id).unwrap();
+    let rows = e.list(&room, "root").unwrap();
+    assert_eq!(find(&rows, "a.txt").conflicts, 0);
+    assert_eq!(find(&rows, "a (Alice).txt").id, copy);
+    assert_eq!(std::fs::read(&export(&e, &room, &copy, &tmp.path().join("o4"))[0]).unwrap(), conflict_data);
+    // A second copy gets a free name.
+    e.save_version_as_file(&room, &small, &e.versions(&room, &small).unwrap()[0].id).unwrap();
+    assert!(e.list(&room, "root").unwrap().iter().any(|r| r.name == "a (Alice) (1).txt"));
+
+    // Make the conflict version of the indexed file current.
+    let vs = e.versions(&room, &large).unwrap();
+    let wanted = read(&e, &large, &vs[1].id, "o5").1;
+    e.make_current(&room, &large, &vs[1].id).unwrap();
+    let vs = e.versions(&room, &large).unwrap();
+    assert_eq!(vs.len(), 1, "no conflict left");
+    assert_eq!(std::fs::read(&export(&e, &room, &large, &tmp.path().join("o6"))[0]).unwrap(), wanted);
+    assert!(e.list(&room, "root").unwrap().iter().all(|r| r.local));
+    // Making the only version current again publishes nothing.
+    let n = e.export_entries(&room).unwrap().len();
+    e.make_current(&room, &large, &vs[0].id).unwrap();
+    assert_eq!(e.export_entries(&room).unwrap().len(), n);
+}

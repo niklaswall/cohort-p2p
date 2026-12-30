@@ -1,7 +1,7 @@
 // Cohort desktop client: Tauri commands around `cohort_store::Engine`.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-use cohort_store::engine::{DirNode, FileRow, InviteInfo, MemberRow, RoomSettingsChange, RoomSettingsInfo, RoomStatus, RoomSummary, SearchHit};
+use cohort_store::engine::{DirNode, FileRow, InviteInfo, MemberRow, RoomSettingsChange, RoomSettingsInfo, RoomStatus, RoomSummary, SearchHit, VersionRow};
 use cohort_store::files::{prepare_import, run_export, Progress};
 use cohort_store::{Engine, Role};
 use serde::Serialize;
@@ -498,12 +498,23 @@ fn import_paths(app: AppHandle, state: State<AppState>, room: String, parent: St
 #[tauri::command]
 fn export_nodes(app: AppHandle, state: State<AppState>, room: String, nodes: Vec<String>, dest: Option<String>) -> CmdResult<u64> {
     let plan = state.engine.lock().unwrap().export_plan(&room, &nodes).map_err(err)?;
+    start_export(app, &state, &room, plan, dest)
+}
+
+/// Decrypt one version of a file (D44).
+#[tauri::command]
+fn export_version(app: AppHandle, state: State<AppState>, room: String, node: String, version: String, dest: Option<String>) -> CmdResult<u64> {
+    let plan = state.engine.lock().unwrap().export_version_plan(&room, &node, &version).map_err(err)?;
+    start_export(app, &state, &room, plan, dest)
+}
+
+fn start_export(app: AppHandle, state: &AppState, room: &str, plan: cohort_store::files::ExportPlan, dest: Option<String>) -> CmdResult<u64> {
     let dest = dest.map(PathBuf::from).unwrap_or_else(Engine::default_download_dir);
     let label = match plan.roots.as_slice() {
         [(name, _)] => format!("Decrypting {name}"),
         r => format!("Decrypting {} items", r.len()),
     };
-    let (id, cancel) = state.ops.start(&app, "export", label, &room);
+    let (id, cancel) = state.ops.start(&app, "export", label, room);
     let ops = state.ops.clone();
     std::thread::spawn(move || {
         let mut report = progress_reporter(app.clone(), ops.clone(), id);
@@ -517,6 +528,25 @@ fn export_nodes(app: AppHandle, state: State<AppState>, room: String, nodes: Vec
             .map_err(err);
         finish(&app, &ops, id, res);
     });
+    Ok(id)
+}
+
+#[tauri::command]
+fn list_versions(state: State<AppState>, room: String, node: String) -> CmdResult<Vec<VersionRow>> {
+    state.engine.lock().unwrap().versions(&room, &node).map_err(err)
+}
+
+#[tauri::command]
+fn make_current(app: AppHandle, state: State<AppState>, room: String, node: String, version: String) -> CmdResult<()> {
+    state.engine.lock().unwrap().make_current(&room, &node, &version).map_err(err)?;
+    let _ = app.emit("room-changed", &room);
+    Ok(())
+}
+
+#[tauri::command]
+fn save_version_as_file(app: AppHandle, state: State<AppState>, room: String, node: String, version: String) -> CmdResult<String> {
+    let id = state.engine.lock().unwrap().save_version_as_file(&room, &node, &version).map_err(err)?;
+    let _ = app.emit("room-changed", &room);
     Ok(id)
 }
 
@@ -719,6 +749,10 @@ fn main() {
             delete_nodes,
             import_paths,
             export_nodes,
+            export_version,
+            list_versions,
+            make_current,
+            save_version_as_file,
             list_ops,
             cancel_op,
             create_invite,

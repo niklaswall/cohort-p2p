@@ -302,7 +302,7 @@ impl UsedNames {
 }
 
 /// The first of "name", "name (1).ext", ... that is not taken.
-fn unique_name(name: &str, taken: impl Fn(&str) -> bool) -> String {
+pub(crate) fn unique_name(name: &str, taken: impl Fn(&str) -> bool) -> String {
     if !taken(name) {
         return name.to_string();
     }

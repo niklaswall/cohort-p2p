@@ -10,6 +10,11 @@ export interface RoomSettingsInfo {
 }
 /** Only the fields that are set change; an empty description removes it. */
 export interface RoomSettingsChange { name?: string; description?: string; retention_days?: number; invite_ttl_days?: number }
+/** One version of a file (§7.3). */
+export interface VersionRow {
+  id: string; state: "current" | "conflict"; author: string; author_name: string | null;
+  time: number; mtime: number; size: number; local: boolean;
+}
 export interface DirNode { id: string; name: string; children: DirNode[] }
 export interface FileRow {
   id: string; name: string; is_dir: boolean; size: number | null;
@@ -78,6 +83,11 @@ export const api = {
   deleteNodes: (room: string, nodes: string[]) => invoke<void>("delete_nodes", { room, nodes }),
   importPaths: (room: string, parent: string, paths: string[]) => invoke<number>("import_paths", { room, parent, paths }),
   exportNodes: (room: string, nodes: string[], dest: string | null) => invoke<number>("export_nodes", { room, nodes, dest }),
+  exportVersion: (room: string, node: string, version: string, dest: string | null) =>
+    invoke<number>("export_version", { room, node, version, dest }),
+  listVersions: (room: string, node: string) => invoke<VersionRow[]>("list_versions", { room, node }),
+  makeCurrent: (room: string, node: string, version: string) => invoke<void>("make_current", { room, node, version }),
+  saveVersionAsFile: (room: string, node: string, version: string) => invoke<string>("save_version_as_file", { room, node, version }),
   openFile: (room: string, node: string) => invoke<void>("open_file", { room, node }),
   uploadOpened: (id: number) => invoke<void>("upload_opened", { id }),
   discardOpened: (id: number) => invoke<void>("discard_opened", { id }),
