@@ -8,7 +8,7 @@ use crate::error::{Error, Result};
 use cohort_proto::cbor::{self, arr, b, t, u, MapBuilder, MapView, Value};
 use cohort_proto::crypto::{self, Argon2Params};
 use cohort_proto::types::Id32;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 const MAGIC: &[u8; 8] = b"COHORTKS";
@@ -40,6 +40,8 @@ pub struct RoomSecrets {
     pub display_name: Option<String>,
     pub pending: Option<PendingJoin>,
     pub ports: RoomPorts,
+    /// Alerts the user dismissed in this room (D50), by alert ID.
+    pub dismissed: BTreeSet<String>,
 }
 
 /// Listen ports of one room on this device (D35). Local settings, never sent
@@ -108,6 +110,8 @@ impl KeystoreData {
                     .opt(5, pending)
                     .opt(6, r.ports.port.map(|p| u(p.into())))
                     .opt(7, r.ports.https_port.map(|p| u(p.into())))
+                    // Only written if set: versions before 0.4 do not know this key.
+                    .opt(8, (!r.dismissed.is_empty()).then(|| arr(r.dismissed.iter().map(|d| t(d)).collect())))
                     .build()
             })
             .collect();
@@ -128,7 +132,7 @@ impl KeystoreData {
         }
         let mut rooms = BTreeMap::new();
         for rv in m.array(1)? {
-            let r = MapView::new(rv, &[0, 1, 2, 3, 4, 5, 6, 7])?;
+            let r = MapView::new(rv, &[0, 1, 2, 3, 4, 5, 6, 7, 8])?;
             let mut epochs = BTreeMap::new();
             for ev in r.array(3)? {
                 let e = MapView::new(ev, &[0, 1])?;
@@ -150,6 +154,10 @@ impl KeystoreData {
                 display_name: r.opt_text(4)?,
                 pending,
                 ports: RoomPorts { port: opt_port(&r, 6)?, https_port: opt_port(&r, 7)? },
+                dismissed: match r.get(8) {
+                    None => BTreeSet::new(),
+                    Some(_) => r.array(8)?.iter().map(|v| cbor::as_text(v).map(str::to_string)).collect::<cohort_proto::Result<_>>()?,
+                },
             };
             rooms.insert(secrets.room_id, secrets);
         }
@@ -260,6 +268,7 @@ mod tests {
                 display_name: Some("me".into()),
                 pending: None,
                 ports: RoomPorts::default(),
+                dismissed: ["join:ab".to_string()].into(),
             },
         );
         ks.save().unwrap();
@@ -268,6 +277,7 @@ mod tests {
         let r = &ks2.data.rooms[&[1; 32]];
         assert_eq!(r.kem_seeds, vec![[3u8; 64]]);
         assert_eq!(r.epochs[&[1; 32]].content, Some([5; 32]));
+        assert_eq!(r.dismissed.iter().collect::<Vec<_>>(), ["join:ab"]);
         // Saving again after unlock keeps it readable.
         ks2.save().unwrap();
         assert!(Keystore::unlock(&p, "correct horse").is_ok());

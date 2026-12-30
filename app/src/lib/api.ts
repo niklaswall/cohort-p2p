@@ -2,7 +2,12 @@
 import { invoke } from "@tauri-apps/api/core";
 
 export interface AppInfo { keystoreExists: boolean; unlocked: boolean; dataDir: string; downloadDir: string }
-export interface RoomSummary { id: string; name: string; role: string | null; pending: boolean; members: number }
+export interface RoomSummary { id: string; name: string; role: string | null; pending: boolean; members: number; alerts: number }
+/** Something admins should know about a room (D50). */
+export interface Alert {
+  id: string; kind: "leaked_invite" | "equivocation" | "rekey" | "joined"; member: string | null; member_name: string | null;
+  role: string | null; label: string | null; time: number; count: number;
+}
 /** A room's settings (§6.10). Name and description are unknown when not `readable`. */
 export interface RoomSettingsInfo {
   readable: boolean; name: string; description: string | null; retention_days: number; invite_ttl_days: number;
@@ -47,7 +52,7 @@ export interface InviteInfo { room_id: string; room_name: string | null; role: s
 export interface MemberRow {
   id: string; display_name: string | null; device_name: string | null; role: string;
   status: "active" | "removed" | "left"; is_me: boolean; recovery: boolean;
-  can_remove: boolean; assignable_roles: string[]; stale_key: boolean; equivocated: boolean;
+  can_remove: boolean; assignable_roles: string[]; stale_key: boolean; equivocated: boolean; invite_reused: boolean;
 }
 /** An invite that can still be used (§9). */
 export interface InviteRow {
@@ -135,6 +140,8 @@ export const api = {
   setRoomPorts: (room: string, ports: RoomPorts) => invoke<void>("set_room_ports", { room, ports }),
   listMembers: (room: string) => invoke<MemberRow[]>("list_members", { room }),
   setDisplayName: (room: string, name: string) => invoke<void>("set_display_name", { room, name }),
+  listAlerts: (room: string) => invoke<Alert[]>("list_alerts", { room }),
+  dismissAlert: (room: string, alert: string) => invoke<void>("dismiss_alert", { room, alert }),
   listInvites: (room: string) => invoke<InviteRow[]>("list_invites", { room }),
   revokeInvite: (room: string, invite: string) => invoke<void>("revoke_invite", { room, invite }),
   removeMember: (room: string, member: string) => invoke<MemberChange>("remove_member", { room, member }),

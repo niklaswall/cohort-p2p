@@ -34,6 +34,7 @@
       {:else if trees[r.id]}
         <div class="room">
           <TreeNode node={{ ...trees[r.id], name: r.name }} room={r.id} depth={0} {selected} {expanded} {onselect} {ontoggle} {candrag} oncontext={(e) => onroommenu(e, r.id)} />
+          {#if r.alerts}<span class="alert" title="{r.alerts} {r.alerts === 1 ? 'alert' : 'alerts'}: open the room to see">{r.alerts}</span>{/if}
         </div>
       {/if}
     {:else}
@@ -59,6 +60,9 @@
   .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .pending { color: var(--muted); font-style: italic; }
   .room :global(> .row:first-child) { font-weight: 600; }
+  .room { position: relative; }
+  .alert { position: absolute; right: 8px; top: 5px; min-width: 16px; height: 16px; padding: 0 4px; border-radius: 8px;
+    background: var(--warn); color: white; font-size: 10.5px; font-weight: 600; text-align: center; line-height: 16px; pointer-events: none; }
   .sep { height: 1px; background: var(--border); margin: 6px 4px; }
   .empty { padding: 8px 10px; line-height: 1.45; font-size: 12.5px; }
   .foot { display: flex; gap: 6px; padding: 8px; border-top: 1px solid var(--border); }

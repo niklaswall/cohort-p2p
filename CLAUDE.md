@@ -74,6 +74,7 @@ Cohort is a private, decentralized peer-to-peer file sharing system built around
 | D47 | 2026-12-30 | **Rekey is manual, with a prompt.** After a Remove or a lowering below reader, the app asks the admin to rotate keys ("Rotate the room's keys now?", "Later" possible). The Members dialog shows admins a banner and a "has current key" tag while a removed, left, equivocating or lowered member still holds the current keys (`Room::stale_key_holders`), and offers "Rotate keys…". History is kept by default (`history_link = true`); a clean rekey is a checkbox. | Automatic rekey by the reducer (and by any admin after a random delay for Leaves); automatic only |
 | D48 | 2026-12-30 | **Membership changes in the client.** Admins/owners can remove members and change roles within §5.1; every member can leave. Leaving publishes `Leave`, waits up to 30 s until a peer announces heads that contain it, then deletes the room's data like D37; without a peer the user can keep the room (the Leave goes out later) or delete anyway. The last owner apart from the recovery owner cannot leave. | Remove and leave only; leave and keep a read-only copy; let the last owner leave |
 | D49 | 2026-12-30 | **Invite revocation** (spec Draft 0.11, §9.5). Only those who could create an invite may revoke it (admins: invites up to writer; owners: any). A revoke is judged in its own causal past and rejects every `Join` of its invite that is not in that past, wherever it sorts; the old total-order rule let real Joins (whose only parent is the invite) through. The Members dialog lists open invites for admins with "Revoke…". 0.3.0 clients still use the old rule. | Any admin revokes any invite (the old code); keep the total-order rule and document that revocation does not work |
+| D50 | 2026-12-30 | **Alerts for admins and owners.** A banner above the file list (and a count in the sidebar) for: an invite used twice (§9.6, naming who joined with it), equivocation (§6.6), keys that should be rotated (D47), and a notice for each new member since this device joined (for 30 days). Each can be dismissed; dismissals are kept per room in the keystore (key 8, written only if set). Members who used a reused invite are tagged in the Members dialog. | Security and rekey alerts only, no new-member notices |
 
 ### D19 (2026-12-23): derived design choices, confirmed by the owner
 
@@ -145,7 +146,7 @@ None currently open. New questions go here as they come up.
     - [ ] DCUtR hole punching not observed in the WSL ↔ WSL test (same NAT, no hairpinning); needs two separate NATs to evaluate.
     - [ ] Cohort Kademlia DHT with daily topics and rendezvous (§10.2): deferred by D33.
     - [ ] Have / HaveAll / HaveRanges / Want / Lost (§10.5). Today a peer asks connected peers in turn and accepts `not-found`. Serving partial blobs (D17) is not implemented: blobs are assembled in memory and stored once complete.
-    - [ ] Alert admins about duplicate Joins (leaked invites) and equivocation in the UI.
+    - [x] 2026-12-30: D50 alerts: `Engine::alerts`, `dismiss_alert`, `RoomSummary::alerts`, `MemberRow::invite_reused`; `AlertBanner.svelte`, sidebar count. Test `alerts_for_admins`. Equivocation alerts are only covered by the chain tests (the client cannot produce a `KeyUpdate` yet).
 
 ## Code layout
 

@@ -92,6 +92,7 @@
             {#if m.display_name && dupes.has(m.display_name)}<span class="tag warn" title="Several members use this name">duplicate name</span>{/if}
             {#if m.status !== "active"}<span class="tag">{m.status}</span>{/if}
             {#if m.equivocated}<span class="tag warn" title="This member's device signed two conflicting key changes, so its key may be stolen. It is treated as removed.">conflicting keys</span>{/if}
+            {#if m.invite_reused}<span class="tag warn" title="Someone else tried to use the same invite: the invite was shared or stolen">invite used twice</span>{/if}
             {#if m.stale_key && canRekey}<span class="tag warn" title="May still have the room's current key: rotate keys">has current key</span>{/if}
           </td>
           <td>

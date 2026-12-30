@@ -1,7 +1,7 @@
 // Cohort desktop client: Tauri commands around `cohort_store::Engine`.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-use cohort_store::engine::{DeletedRow, DirNode, FileRow, InviteInfo, InviteRow, MemberChange, MemberRow, RoomSettingsChange, RoomSettingsInfo, RoomStatus, RoomSummary, SearchHit, VersionRow};
+use cohort_store::engine::{Alert, DeletedRow, DirNode, FileRow, InviteInfo, InviteRow, MemberChange, MemberRow, RoomSettingsChange, RoomSettingsInfo, RoomStatus, RoomSummary, SearchHit, VersionRow};
 use cohort_store::files::{prepare_import, run_export, Progress};
 use cohort_store::{Engine, Role};
 use serde::Serialize;
@@ -688,6 +688,16 @@ fn parse_role(role: &str) -> CmdResult<Role> {
 }
 
 #[tauri::command]
+fn list_alerts(state: State<AppState>, room: String) -> CmdResult<Vec<Alert>> {
+    state.engine.lock().unwrap().alerts(&room).map_err(err)
+}
+
+#[tauri::command]
+fn dismiss_alert(state: State<AppState>, room: String, alert: String) -> CmdResult<()> {
+    state.engine.lock().unwrap().dismiss_alert(&room, &alert).map_err(err)
+}
+
+#[tauri::command]
 fn list_invites(state: State<AppState>, room: String) -> CmdResult<Vec<InviteRow>> {
     state.engine.lock().unwrap().open_invites(&room).map_err(err)
 }
@@ -864,6 +874,8 @@ fn main() {
             delete_room,
             room_settings,
             update_room_settings,
+            list_alerts,
+            dismiss_alert,
             list_invites,
             revoke_invite,
             remove_member,

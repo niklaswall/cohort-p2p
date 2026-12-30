@@ -872,3 +872,49 @@ fn restore_old_versions_and_deleted_items_then_purge_and_collect() {
     }
     assert_eq!(required.len(), live.len(), "chunks of superseded indexed versions were dropped too");
 }
+
+#[test]
+fn alerts_for_admins() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut alice = engine(&tmp.path().join("a"));
+    alice.create_keystore("alice passphrase").unwrap();
+    let (room, _) = alice.create_room("R", Some("Alice"), false).unwrap();
+    let inv = alice.create_invite(&room, Role::Writer, Some("for Bob"), None, Vec::new()).unwrap();
+    let mut bob = engine(&tmp.path().join("b"));
+    bob.create_keystore("bob passphrase!").unwrap();
+    bob.accept_invite(&inv.bytes, &inv.words, Some("Bob")).unwrap();
+    alice.ingest_entries(&room, &[bob.pending_join_entry(&room).unwrap()]).unwrap();
+    sync(&mut alice, &mut bob, &room);
+    let kinds = |e: &Engine| e.alerts(&room).unwrap().into_iter().map(|a| a.kind).collect::<Vec<_>>();
+
+    // A new member, until dismissed (also after a restart); writers get no alerts.
+    let a = alice.alerts(&room).unwrap();
+    assert_eq!((a.len(), a[0].kind, a[0].label.as_deref(), a[0].member_name.as_deref()), (1, "joined", Some("for Bob"), Some("Bob")));
+    assert_eq!(alice.rooms()[0].alerts, 1);
+    assert!(bob.alerts(&room).unwrap().is_empty());
+    alice.dismiss_alert(&room, &a[0].id).unwrap();
+    alice.lock();
+    alice.unlock("alice passphrase").unwrap();
+    assert!(alice.alerts(&room).unwrap().is_empty());
+
+    // The same invite used again: a leaked invite, naming who used it first.
+    let mut eve = engine(&tmp.path().join("e"));
+    eve.create_keystore("eve passphrase").unwrap();
+    eve.accept_invite(&inv.bytes, &inv.words, None).unwrap();
+    let _ = alice.ingest_entries(&room, &[eve.pending_join_entry(&room).unwrap()]);
+    let a = alice.alerts(&room).unwrap();
+    assert_eq!((a[0].kind, a[0].member_name.as_deref(), a[0].count), ("leaked_invite", Some("Bob"), 1));
+    let bob_id = member_id(&bob, &room);
+    assert!(alice.members(&room).unwrap().iter().any(|m| m.id == bob_id && m.invite_reused));
+    // The duplicate Join travels with the chain, so other admins see it too.
+    alice.set_member_role(&room, &bob_id, Role::Admin).unwrap();
+    sync(&mut alice, &mut bob, &room);
+    assert_eq!(kinds(&bob), ["leaked_invite"]);
+
+    // Removing Bob asks for a rekey until it happens.
+    alice.dismiss_alert(&room, &a[0].id).unwrap();
+    alice.remove_member(&room, &bob_id).unwrap();
+    assert_eq!(kinds(&alice), ["rekey"]);
+    alice.rekey(&room, true).unwrap();
+    assert!(alice.alerts(&room).unwrap().is_empty());
+}

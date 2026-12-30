@@ -31,6 +31,28 @@ pub struct RoomSummary {
     /// Accepted an invite but not synced yet (needs the network, milestone 2).
     pub pending: bool,
     pub members: usize,
+    /// Alerts for this device that were not dismissed (D50).
+    pub alerts: usize,
+}
+
+/// Something admins should know about a room (D50).
+#[derive(Serialize, Clone, Debug)]
+pub struct Alert {
+    /// Stable ID, for dismissing.
+    pub id: String,
+    /// "leaked_invite" (an invite was used twice, §9.6), "equivocation"
+    /// (conflicting key updates, §6.6), "rekey" (members who should not may
+    /// hold the current keys, §6.3), or "joined" (a new member, §9.6).
+    pub kind: &'static str,
+    /// The member concerned: who used the invite, equivocated, or joined.
+    pub member: Option<String>,
+    pub member_name: Option<String>,
+    pub role: Option<String>,
+    /// The invite's label (leaked_invite, joined).
+    pub label: Option<String>,
+    pub time: u64,
+    /// Members holding stale keys (rekey), or extra uses (leaked_invite).
+    pub count: usize,
 }
 
 #[derive(Serialize, Clone, Debug)]
@@ -133,6 +155,8 @@ pub struct MemberRow {
     pub stale_key: bool,
     /// Signed conflicting key updates (§6.6): treated as removed.
     pub equivocated: bool,
+    /// Joined with an invite that someone else tried to use too (§9.6).
+    pub invite_reused: bool,
 }
 
 /// An invite that has not been used, revoked, or expired yet (§9).
@@ -410,6 +434,7 @@ impl Engine {
                 role: r.state.role_of(&r.me).map(|x| x.name().to_string()),
                 pending: false,
                 members: r.state.members.values().filter(|m| m.status == cohort_proto::chain::Status::Active).count(),
+                alerts: self.room_alerts(r).len(),
             })
             .collect();
         if let Some(ks) = &self.keystore {
@@ -425,6 +450,7 @@ impl Engine {
                         role: payload.map(|p| p.role.name().to_string()),
                         pending: true,
                         members: 0,
+                        alerts: 0,
                     });
                 }
             }
@@ -487,6 +513,7 @@ impl Engine {
             display_name: display_name.map(str::to_string),
             pending: None,
             ports: Default::default(),
+            dismissed: Default::default(),
         };
         // Save the keys before writing room data, so a crash cannot orphan the room.
         {
@@ -1329,6 +1356,7 @@ impl Engine {
             display_name: display_name.map(str::to_string),
             pending: Some(PendingJoin { invite_payload: cbor::encode(&p.to_value()), join_entry: join.bytes }),
             ports: Default::default(),
+            dismissed: Default::default(),
         };
         let ks = self.ks()?;
         ks.data.rooms.insert(p.room_id, secrets);
@@ -1551,6 +1579,19 @@ impl Engine {
         let r = self.room(room)?;
         let stale = r.stale_key_holders();
         let me = r.state.role_of(&r.me);
+        // Invites used more than once, and the members whose Join used them.
+        let reused: HashSet<EntryId> = r
+            .state
+            .duplicate_joins
+            .iter()
+            .filter_map(|d| match r.dag.get(d).map(|e| e.public()) {
+                Some(Ok(Public::Join { invite, .. })) => Some(invite),
+                _ => None,
+            })
+            .collect();
+        let used_reused = |m: &cohort_proto::chain::Member| {
+            matches!(r.dag.get(&m.joined_by).map(|e| e.public()), Some(Ok(Public::Join { invite, .. })) if reused.contains(&invite))
+        };
         let mut out: Vec<MemberRow> = r
             .state
             .members
@@ -1583,6 +1624,7 @@ impl Engine {
                     },
                     stale_key: stale.contains(&m.id),
                     equivocated,
+                    invite_reused: used_reused(m),
                 }
             })
             .collect();
@@ -1639,6 +1681,125 @@ impl Engine {
             return Err(Error::msg(format!("you cannot revoke an invite for the {} role", row.role)));
         }
         self.room_mut(room)?.append(Kind::InviteRevoke, Public::InviteRevoke { invite: id }, None)?;
+        Ok(())
+    }
+
+    // -------------------------------------------------------- alerts (D50)
+
+    /// Alerts for admins and owners of a room, without the dismissed ones:
+    /// security alerts first, then new members, newest first.
+    pub fn alerts(&self, room: &str) -> Result<Vec<Alert>> {
+        Ok(self.room_alerts(self.room(room)?))
+    }
+
+    fn room_alerts(&self, r: &Room) -> Vec<Alert> {
+        if r.state.role_of(&r.me) < Some(Role::Admin) {
+            return Vec::new();
+        }
+        let dismissed = self.keystore.as_ref().and_then(|k| k.data.rooms.get(&r.id)).map(|s| s.dismissed.clone()).unwrap_or_default();
+        let name = |m: &MemberId| r.names.get(m).and_then(|n| n.0.clone());
+        let label = |invite: &EntryId| {
+            r.dag
+                .get(invite)
+                .and_then(|e| r.content_key(&e.header.epoch_id).and_then(|ck| e.open_private(&ck).ok().flatten()))
+                .and_then(|v| entry::label_from_value(&v).ok().flatten())
+        };
+        let invite_role = |invite: &EntryId| match r.dag.get(invite).map(|e| e.public()) {
+            Some(Ok(Public::Invite { role, .. })) => Some(role.name().to_string()),
+            _ => None,
+        };
+        // Accepted Joins by invite.
+        let mut joins: HashMap<EntryId, &Entry> = HashMap::new();
+        for e in r.dag.ordered().filter(|e| e.kind() == Kind::Join && r.state.accepted.contains(&e.id)) {
+            if let Ok(Public::Join { invite, .. }) = e.public() {
+                joins.insert(invite, e);
+            }
+        }
+        let mut out = Vec::new();
+        // An invite used more than once: its file and words leaked (§9.6).
+        let mut dups: BTreeMap<EntryId, (usize, u64)> = BTreeMap::new();
+        for d in &r.state.duplicate_joins {
+            let Some(e) = r.dag.get(d) else { continue };
+            if let Ok(Public::Join { invite, .. }) = e.public() {
+                let x = dups.entry(invite).or_insert((0, 0));
+                x.0 += 1;
+                x.1 = x.1.max(e.header.time);
+            }
+        }
+        for (invite, (count, time)) in dups {
+            let user = joins.get(&invite).map(|e| e.header.author);
+            out.push(Alert {
+                id: format!("dup:{}:{count}", id_hex(&invite)),
+                kind: "leaked_invite",
+                member: user.map(|m| id_hex(&m)),
+                member_name: user.as_ref().and_then(name),
+                role: invite_role(&invite),
+                label: label(&invite),
+                time,
+                count,
+            });
+        }
+        let mut equivocators: Vec<&MemberId> = r.state.equivocators.iter().collect();
+        equivocators.sort();
+        for m in equivocators {
+            out.push(Alert {
+                id: format!("equiv:{}", id_hex(m)),
+                kind: "equivocation",
+                member: Some(id_hex(m)),
+                member_name: name(m),
+                role: r.state.members.get(m).map(|x| x.role.name().to_string()),
+                label: None,
+                time: 0,
+                count: 0,
+            });
+        }
+        let stale = r.stale_key_holders();
+        if !stale.is_empty() && r.content_key(&r.current_epoch()).is_some() {
+            let mut h = blake3::Hasher::new();
+            for m in &stale {
+                h.update(m);
+            }
+            out.push(Alert {
+                id: format!("rekey:{}", &h.finalize().to_hex()[..16]),
+                kind: "rekey",
+                member: (stale.len() == 1).then(|| id_hex(&stale[0])),
+                member_name: (stale.len() == 1).then(|| name(&stale[0])).flatten(),
+                role: None,
+                label: None,
+                time: 0,
+                count: stale.len(),
+            });
+        }
+        // New members since we joined, for 30 days.
+        let since = r.state.members.get(&r.me).and_then(|m| r.dag.get(&m.joined_by)).map(|e| e.header.time).unwrap_or(0);
+        let recent = now_ms().saturating_sub(30 * 86_400_000);
+        let mut new: Vec<&&Entry> = joins.values().filter(|e| e.header.author != r.me && e.header.time > since.max(recent)).collect();
+        new.sort_by_key(|e| std::cmp::Reverse(e.header.time));
+        for e in new {
+            let Ok(Public::Join { invite, .. }) = e.public() else { continue };
+            out.push(Alert {
+                id: format!("join:{}", id_hex(&e.id)),
+                kind: "joined",
+                member: Some(id_hex(&e.header.author)),
+                member_name: name(&e.header.author),
+                role: r.state.members.get(&e.header.author).map(|m| m.role.name().to_string()),
+                label: label(&invite),
+                time: e.header.time,
+                count: 0,
+            });
+        }
+        out.retain(|a| !dismissed.contains(&a.id));
+        out
+    }
+
+    /// Hide an alert on this device (D50).
+    pub fn dismiss_alert(&mut self, room: &str, alert: &str) -> Result<()> {
+        let id = parse_room_id(room)?;
+        let ks = self.ks()?;
+        let s = ks.data.rooms.get_mut(&id).ok_or_else(|| Error::msg("unknown room"))?;
+        if s.dismissed.insert(alert.to_string()) {
+            ks.save()?;
+        }
         Ok(())
     }
 

@@ -22,6 +22,8 @@
   import DeleteRoom from "./components/DeleteRoom.svelte";
   import LeaveRoom from "./components/LeaveRoom.svelte";
   import DeletedDialog from "./components/DeletedDialog.svelte";
+  import AlertBanner from "./components/AlertBanner.svelte";
+  import RekeyDialog from "./components/RekeyDialog.svelte";
   import OpenedChanged from "./components/OpenedChanged.svelte";
   import NetworkDialog from "./components/NetworkDialog.svelte";
   import AboutDialog from "./components/AboutDialog.svelte";
@@ -31,7 +33,7 @@
   type Dialog =
     | { kind: "mkdir" } | { kind: "rename"; row: Row } | { kind: "delete"; rows: Row[] } | { kind: "versions"; row: Row }
     | { kind: "create" } | { kind: "join" } | { kind: "invite" } | { kind: "members" } | { kind: "network" } | { kind: "about" } | { kind: "forget" }
-    | { kind: "run"; row: Row } | { kind: "discard"; names: string[]; then: "lock" | "quit" } | { kind: "deleteRoom"; room: RoomSummary } | { kind: "roomSettings"; room: RoomSummary } | { kind: "leave"; room: RoomSummary } | { kind: "deleted"; room: RoomSummary } | null;
+    | { kind: "run"; row: Row } | { kind: "discard"; names: string[]; then: "lock" | "quit" } | { kind: "deleteRoom"; room: RoomSummary } | { kind: "roomSettings"; room: RoomSummary } | { kind: "leave"; room: RoomSummary } | { kind: "deleted"; room: RoomSummary } | { kind: "rekey" } | null;
 
   let info = $state<AppInfo | null>(null);
   let rooms = $state<RoomSummary[]>([]);
@@ -371,6 +373,10 @@
             <button class="danger" onclick={() => (dialog = { kind: "forget" })}>Forget this invite</button>
           </div>
         {:else}
+          {#if view.kind === "room" && room && room.alerts}
+            <AlertBanner room={room.id} count={room.alerts} onmembers={() => (dialog = { kind: "members" })}
+              onrekey={() => (dialog = { kind: "rekey" })} onchange={refreshRooms} />
+          {/if}
           <FileTable {rows} bind:selection showRoom={view.kind === "search"}
             empty={view.kind === "search" ? (query.trim() ? "No matches." : "Type to search file and folder names in all rooms.") : canWrite ? "This folder is empty. Drop files here to encrypt and add them." : "This folder is empty."}
             candrag={(r) => canMoveIn(r.room)} onopen={openRow} oncontext={contextMenu}
@@ -430,6 +436,8 @@
       onleave={() => { if (room) dialog = { kind: "leave", room }; }} />
   {:else if dialog?.kind === "roomSettings"}
     <RoomSettings room={dialog.room.id} onclose={() => (dialog = null)} />
+  {:else if dialog?.kind === "rekey" && room}
+    <RekeyDialog room={room.id} onclose={() => { dialog = null; void refreshRooms(); }} />
   {:else if dialog?.kind === "deleted"}
     <DeletedDialog room={dialog.room.id} roomName={dialog.room.name} onclose={() => (dialog = null)} />
   {:else if dialog?.kind === "leave"}
