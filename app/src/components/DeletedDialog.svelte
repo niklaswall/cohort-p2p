@@ -39,17 +39,18 @@
     <p class="text">Nothing to restore.</p>
   {:else if items}
     <table>
-      <thead><tr><th>Name</th><th>Was in</th><th>Deleted</th><th>By</th><th class="num">Size</th><th></th></tr></thead>
+      <thead><tr><th>Name</th><th>Deleted</th><th>By</th><th class="num">Size</th></tr></thead>
       <tbody>
         {#each items as d (d.id)}
-          <tr>
-            <td class="name"><Icon name={d.is_dir ? "folder" : "file"} fill={d.is_dir} />{d.name}
-              {#if d.is_dir}<span class="muted">({d.files} {d.files === 1 ? "file" : "files"})</span>{/if}</td>
-            <td class="muted">{d.folder}</td>
+          <tr class="meta">
+            <td><span class="name"><Icon name={d.is_dir ? "folder" : "file"} fill={d.is_dir} />{d.name}</span>
+              <span class="muted">in {d.folder}{#if d.is_dir}, {d.files} {d.files === 1 ? "file" : "files"}{/if}</span></td>
             <td>{fmtDate(d.deleted_at)}</td>
             <td title={d.deleted_by}>{who(d)}</td>
             <td class="num">{fmtSize(d.size)}</td>
-            <td class="acts">
+          </tr>
+          <tr>
+            <td class="acts" colspan="4">
               {#if d.can_restore}<button disabled={busy} onclick={() => restore(d)}>Restore</button>{/if}
               {#if d.can_purge}<button class="danger" disabled={busy} onclick={() => (purging = d)}>Delete permanently…</button>{/if}
             </td>
@@ -68,8 +69,9 @@
   table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
   th { text-align: left; font-weight: 500; color: var(--muted); font-size: 12px; padding: 4px 6px; border-bottom: 1px solid var(--border); }
   td { padding: 6px; border-bottom: 1px solid var(--border); white-space: nowrap; }
-  .name { display: flex; align-items: center; gap: 6px; }
+  .meta td { border-bottom: none; padding-bottom: 2px; }
+  .name { display: inline-flex; align-items: center; gap: 6px; margin-right: 6px; }
   .num { text-align: right; font-variant-numeric: tabular-nums; }
-  .acts { text-align: right; }
-  .acts button { padding: 2px 8px; font-size: 12px; margin-left: 4px; }
+  .acts { padding-top: 2px; }
+  .acts button { padding: 2px 8px; font-size: 12px; margin-right: 4px; }
 </style>

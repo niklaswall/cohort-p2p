@@ -1773,7 +1773,11 @@ impl Engine {
         // New members since we joined, for 30 days.
         let since = r.state.members.get(&r.me).and_then(|m| r.dag.get(&m.joined_by)).map(|e| e.header.time).unwrap_or(0);
         let recent = now_ms().saturating_sub(30 * 86_400_000);
-        let mut new: Vec<&&Entry> = joins.values().filter(|e| e.header.author != r.me && e.header.time > since.max(recent)).collect();
+        let active = |m: &MemberId| r.state.role_of(m).is_some() && !r.state.equivocators.contains(m);
+        let mut new: Vec<&&Entry> = joins
+            .values()
+            .filter(|e| e.header.author != r.me && e.header.time > since.max(recent) && active(&e.header.author))
+            .collect();
         new.sort_by_key(|e| std::cmp::Reverse(e.header.time));
         for e in new {
             let Ok(Public::Join { invite, .. }) = e.public() else { continue };

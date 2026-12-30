@@ -913,8 +913,11 @@ fn alerts_for_admins() {
 
     // Removing Bob asks for a rekey until it happens.
     alice.dismiss_alert(&room, &a[0].id).unwrap();
+    let eve2 = join_room(&mut alice, &room, Role::Reader, &tmp.path().join("e2"), "Eve");
+    assert_eq!(kinds(&alice), ["joined"]);
+    alice.remove_member(&room, &member_id(&eve2, &room)).unwrap();
     alice.remove_member(&room, &bob_id).unwrap();
-    assert_eq!(kinds(&alice), ["rekey"]);
+    assert_eq!(kinds(&alice), ["rekey"], "no notice for members who are gone");
     alice.rekey(&room, true).unwrap();
     assert!(alice.alerts(&room).unwrap().is_empty());
 }

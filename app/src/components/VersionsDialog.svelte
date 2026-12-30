@@ -49,16 +49,18 @@
     </p>
   {/if}
   <table>
-    <thead><tr><th></th><th>By</th><th>Added</th><th>File changed</th><th class="num">Size</th><th></th></tr></thead>
+    <thead><tr><th></th><th>By</th><th>Added</th><th class="num">Size</th></tr></thead>
     <tbody>
       {#each versions as v (v.id)}
-        <tr>
+        <tr class="meta">
           <td><span class={["badge", { warn: v.state === "conflict" }]}>{v.state === "old" ? "older" : v.state}</span></td>
           <td title={v.author}>{who(v)}</td>
-          <td>{fmtDate(v.time)}</td>
-          <td>{fmtDate(v.mtime)}</td>
+          <td title="The file was last changed {fmtDate(v.mtime)}">{fmtDate(v.time)}</td>
           <td class="num">{fmtSize(v.size)}{#if !v.local}<span class="muted" title="Not stored on this device yet"> (remote)</span>{/if}</td>
-          <td class="acts">
+        </tr>
+        <tr>
+          <td></td>
+          <td class="acts" colspan="3">
             <button disabled={busy} onclick={() => decrypt(v, false)} title="Decrypt to {downloadDir}">Decrypt</button>
             <button disabled={busy} onclick={() => decrypt(v, true)}>Decrypt to…</button>
             {#if canWrite && v.state === "conflict"}
@@ -90,8 +92,10 @@
   table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
   th { text-align: left; font-weight: 500; color: var(--muted); font-size: 12px; padding: 4px 6px; border-bottom: 1px solid var(--border); }
   td { padding: 6px; border-bottom: 1px solid var(--border); white-space: nowrap; }
+  .meta td { border-bottom: none; padding-bottom: 2px; }
   .num { text-align: right; font-variant-numeric: tabular-nums; }
-  .acts { display: flex; flex-wrap: wrap; gap: 4px; white-space: normal; }
+  .acts { white-space: normal; padding-top: 2px; }
+  .acts button { margin: 0 4px 4px 0; }
   .acts button { padding: 2px 8px; font-size: 12px; }
   .badge { font-size: 10.5px; padding: 1px 6px; border-radius: 9px; background: var(--hover); color: var(--muted); }
   .badge.warn { background: color-mix(in srgb, var(--warn) 20%, transparent); color: var(--warn); }
